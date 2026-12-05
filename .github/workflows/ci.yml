@@ -23,5 +23,10 @@ jobs:
       - name: Swift version
         run: swift --version
 
+      - name: Patch DroppyKit for runner SDK
+        run: |
+          swift package resolve
+          find .build/checkouts/droppykit -name "SegmentedPicker.swift" -exec sed -i '' 's/\.pickerStyle(\.tabs)/\.pickerStyle(\.segmented)/g' {} +
+
       - name: Test
         run: swift test

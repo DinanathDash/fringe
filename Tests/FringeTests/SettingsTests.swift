@@ -25,8 +25,8 @@ struct SettingsTests {
         #expect(s.modifierGuard == .option)
         #expect(s.hapticFeedbackEnabled == false)
         #expect(s.startZoneFraction == 0.33)
-        #expect(s.topLeftCornerAction == .screenshot)
-        #expect(s.topRightCornerAction == .mute)
+        #expect(s.topLeftCornerAction == .none)
+        #expect(s.topRightCornerAction == .none)
         #expect(s.bottomLeftCornerAction == .none)
     }
 
@@ -61,10 +61,7 @@ struct SettingsTests {
         ("Screenshot toolbar (⌘⇧5)", FringeCornerAction.screenshot),
         ("mute mac", .mute),
         ("media", .playPause),
-        ("lock screen", .lockScreen),
-        ("lock", .lockScreen),
-        ("lock mac", .lockScreen),
-        ("screen lock", .lockScreen),
+        ("lock screen", .none),
     ])
     func legacyCornerNames(raw: String, expected: FringeCornerAction) throws {
         #expect(try decode(#"{"topLeftCornerAction": "\#(raw)"}"#).topLeftCornerAction == expected)

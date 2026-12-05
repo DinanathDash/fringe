@@ -29,10 +29,10 @@ struct ManifestTests {
         #expect(caps.contains("global-shortcuts"))
     }
 
-    @Test("droplet.json specifies minAPI 1.22.0 for wash controls and notch wrap")
-    func requiresMinAPI122() throws {
+    @Test("droplet.json specifies minAPI 1.23.0")
+    func requiresMinAPI123() throws {
         let kit = try manifestJSON()["kit"] as? [String: Any]
-        #expect(kit?["minAPI"] as? String == "1.22.0")
+        #expect(kit?["minAPI"] as? String == "1.23.0")
     }
 
     @MainActor

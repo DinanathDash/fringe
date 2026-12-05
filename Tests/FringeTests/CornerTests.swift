@@ -1,7 +1,7 @@
 import Testing
 @testable import Fringe
 
-/// Default corners: top left screenshot, top right mute, bottom corners off.
+/// Default corners are all off.
 @Suite("Corners")
 struct CornerTests {
     @Test("Sliding down from the top left corner is the left edge (the 1.0.4 fix)")
@@ -13,7 +13,7 @@ struct CornerTests {
             .engaged(.left, .volume),
             .stepped(.volume, increase: false),
             .stepped(.volume, increase: false),
-            .disengaged,
+            .disengaged(liftedAll: true),
         ])
     }
 
@@ -26,7 +26,7 @@ struct CornerTests {
             .engaged(.top, .keyboardBrightness),
             .stepped(.keyboardBrightness, increase: true),
             .stepped(.keyboardBrightness, increase: true),
-            .disengaged,
+            .disengaged(liftedAll: true),
         ])
     }
 
@@ -60,24 +60,26 @@ struct CornerTests {
         #expect(pad.effects == [
             .engaged(.bottom, .media),
             .stepped(.media, increase: false),
-            .disengaged,
+            .disengaged(liftedAll: true),
         ])
     }
 
-    @Test("Double-tapping a corner set to lock screen triggers lockScreen")
-    func doubleTapLockScreen() {
+    @Test("Double-tapping a corner set to play/pause triggers playPause")
+    func doubleTapPlayPause() {
         var settings = FringeSettings()
-        settings.setAction(.lockScreen, for: .bottomLeft)
+        settings.setAction(.playPause, for: .bottomLeft)
         var pad = TrackpadScript(settings)
         pad.tap(at: pt(0.05, 0.05))
         pad.tap(at: pt(0.05, 0.05), after: 0.15)
 
-        #expect(pad.effects.filter(isCornerTrigger) == [.cornerTriggered(.bottomLeft, .lockScreen)])
+        #expect(pad.effects.filter(isCornerTrigger) == [.cornerTriggered(.bottomLeft, .playPause)])
     }
 
-    @Test("Double-tapping the top right corner mutes")
+    @Test("Double-tapping a corner set to mute triggers mute")
     func doubleTapTopRightMutes() {
-        var pad = TrackpadScript()
+        var settings = FringeSettings()
+        settings.setAction(.mute, for: .topRight)
+        var pad = TrackpadScript(settings)
         pad.tap(at: pt(0.95, 0.95))
         pad.tap(at: pt(0.95, 0.95), after: 0.15)
 
@@ -86,7 +88,9 @@ struct CornerTests {
 
     @Test("A double-tap counts when the trackpad marks the corner touches as resting")
     func restingDoubleTapCounts() {
-        var pad = TrackpadScript()
+        var settings = FringeSettings()
+        settings.setAction(.mute, for: .topRight)
+        var pad = TrackpadScript(settings)
         for gap in [0.01, 0.15] {
             let k = pad.newKey()
             pad.event([touch(k, .began, pt(0.95, 0.95), resting: true)], after: gap)

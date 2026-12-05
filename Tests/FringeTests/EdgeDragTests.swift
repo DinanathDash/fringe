@@ -15,7 +15,7 @@ struct EdgeDragTests {
             .stepped(.volume, increase: true),
             .stepped(.volume, increase: true),
             .stepped(.volume, increase: true),
-            .disengaged,
+            .disengaged(liftedAll: true),
         ])
     }
 
@@ -28,7 +28,7 @@ struct EdgeDragTests {
             .engaged(.right, .brightness),
             .stepped(.brightness, increase: false),
             .stepped(.brightness, increase: false),
-            .disengaged,
+            .disengaged(liftedAll: true),
         ])
     }
 
@@ -70,7 +70,7 @@ struct EdgeDragTests {
             .engaged(.top, .keyboardBrightness),
             .stepped(.keyboardBrightness, increase: false),
             .stepped(.keyboardBrightness, increase: false),
-            .disengaged,
+            .disengaged(liftedAll: true),
         ])
     }
 
@@ -97,7 +97,7 @@ struct EdgeDragTests {
         #expect(pad.effects == [
             .engaged(.left, .volume),
             .stepped(.volume, increase: true),
-            .disengaged,
+            .disengaged(liftedAll: false),
         ])
     }
 
@@ -126,7 +126,7 @@ struct EdgeDragTests {
         var pad = TrackpadScript()
         pad.drag(from: pt(0.02, 0.10), to: pt(0.30, 0.10), lift: false)
 
-        #expect(pad.effects == [.engaged(.left, .volume), .disengaged])
+        #expect(pad.effects == [.engaged(.left, .volume), .disengaged(liftedAll: false)])
     }
 
     @Test("With a key to hold, a drag starts only while it is down")

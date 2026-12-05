@@ -14,6 +14,7 @@ struct EngineTests {
         func start() { isRunning = world.listenerCanStart; world.starts += 1 }
         func stop() { isRunning = false }
         func update(_ config: FringeGestureConfig) {}
+        func setVisualizerOpen(_ isOpen: Bool) {}
     }
 
     final class World {
