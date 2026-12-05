@@ -5,7 +5,7 @@
 
 import AppKit
 import Combine
-import DroppyKit
+@_weakLinked import DroppyKit
 import Foundation
 import SwiftUI
 
@@ -19,8 +19,10 @@ public final class FringePrincipal: NSObject, DropletPrincipal {
 @MainActor
 public final class FringeDroplet: NSObject, ObservableObject, Droplet {
     public nonisolated static let id: DropletID = "fringe"
-    public static let widgetID: ShelfWidgetID = "fringe.widget"
+    public static let widgetID: ShelfWidgetID = "fringe.main"
     public static let toggleShortcutID = "fringe.toggle"
+    public static let visualizerSurfaceID: ExpandedSurfaceID = "fringe.visualizer"
+    private var visualizerPresentation: ExpandedSurfacePresentation? 
 
     public let engine = FringeEngine()
     public private(set) var host: DropletHost?
@@ -56,10 +58,27 @@ public final class FringeDroplet: NSObject, ObservableObject, Droplet {
 
     // MARK: - Actions
 
-    public func toggleEnabled() {
+    public func presentVisualizer() {
+        guard let host else { return }
+        let request = ExpandedSurfacePresentationRequest(surfaceID: Self.visualizerSurfaceID, opensShelf: true)
+        guard let presentation = host.notchSurface.presentExpandedSurface(request) else { return }
+        visualizerPresentation = presentation
+        engine.setVisualizerOpen(true)
+    }
+
+    public func dismissVisualizer() {
+        engine.setVisualizerOpen(false)
+        host?.notchSurface.dismissExpandedSurface(Self.visualizerSurfaceID)
+        visualizerPresentation = nil
+    }
+
+    public func toggleEnabled(showHUD: Bool = true) {
         engine.settings.isEnabled.toggle()
         FringeLog.info("Fringe gestures \(engine.settings.isEnabled ? "on" : "paused")")
         host?.log.info("Fringe gestures \(engine.settings.isEnabled ? "on" : "paused")")
+        if showHUD && engine.settings.hudFeedbackEnabled {
+            FringeHUD.presentToggle(isEnabled: engine.settings.isEnabled, host: host)
+        }
     }
 }
 
@@ -76,7 +95,7 @@ extension FringeDroplet: ShelfWidgetProviding {
                     preferredSoloWidth: 415,
                     preferredPairedWidth: 200,
                     contentHeight: .fixed(FringeWidgetView.contentHeight),
-                    notchWrap: ShelfWidgetNotchWrapTraits(headerHeight: 34, minimumBandWidth: 64)
+                    notchWrap: ShelfWidgetNotchWrapTraits(headerHeight: 34, besideExtent: 78)
                 )
             )
         ]
@@ -85,6 +104,8 @@ extension FringeDroplet: ShelfWidgetProviding {
     public func makeWidgetView(_ id: ShelfWidgetID, context: ShelfWidgetContext) -> AnyView {
         AnyView(FringeWidgetView(engine: engine, context: context, toggle: { [weak self] in
             self?.toggleEnabled()
+        }, onOpenVisualizer: { [weak self] in
+            self?.presentVisualizer()
         }))
     }
 
@@ -96,5 +117,50 @@ extension FringeDroplet: ShelfWidgetProviding {
 extension FringeDroplet: SettingsPaneProviding {
     public func makeSettingsPane(context: SettingsPaneContext) -> AnyView {
         AnyView(FringeSettingsPane(engine: engine))
+    }
+}
+
+// MARK: - HUD
+
+extension FringeDroplet: HUDPresenting {}
+
+// MARK: - Expanded Surface (Trackpad Visualizer)
+
+extension FringeDroplet: ExpandedSurfaceHosting, ExpandedSurfaceProviding {
+    public var expandedSurfaceProvider: (any ExpandedSurfaceProviding)? { self }
+
+    public var expandedSurfaces: [ExpandedSurfaceDescriptor] {
+        [
+            ExpandedSurfaceDescriptor(
+                id: Self.visualizerSurfaceID,
+                title: "Trackpad Visualizer",
+                systemImage: "macbook.and.ipad",
+                suppresses: [.shelfWidgets, .autoCollapse]
+            )
+        ]
+    }
+
+    public func makeExpandedSurfaceView(_ id: ExpandedSurfaceID, context: ExpandedSurfaceContext) -> AnyView {
+        guard id == Self.visualizerSurfaceID else { return AnyView(EmptyView()) }
+        return AnyView(
+            FringeVisualizerView(engine: engine, context: context) { [weak self] in
+                self?.dismissVisualizer()
+            }
+        )
+    }
+
+    public func expandedSurfaceSize(_ id: ExpandedSurfaceID, fitting proposal: ExpandedSurfaceSizeProposal) -> CGSize? {
+        CGSize(width: max(480, proposal.standardSize.width), height: 320)
+    }
+
+    public func expandedSurfaceDidDismiss(
+        _ id: ExpandedSurfaceID,
+        presentation: ExpandedSurfacePresentation,
+        reason: ExpandedSurfaceDismissalReason
+    ) {
+        if id == Self.visualizerSurfaceID || visualizerPresentation == presentation {
+            engine.setVisualizerOpen(false)
+            visualizerPresentation = nil
+        }
     }
 }

@@ -7,7 +7,7 @@ import AppKit
 import Foundation
 import os
 import UniformTypeIdentifiers
-import DroppyKit
+@_weakLinked import DroppyKit
 
 public final class FringeRotatingFileLogSink: @unchecked Sendable {
     public static let shared = FringeRotatingFileLogSink()

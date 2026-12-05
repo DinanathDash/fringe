@@ -83,7 +83,6 @@ public enum FringeCornerAction: String, CaseIterable, Identifiable, Codable, Sen
     case mute = "Mute"
     case screenshot = "Screenshots"
     case playPause = "Play / Pause"
-    case lockScreen = "Lock Screen"
 
     public var id: String { rawValue }
 
@@ -93,7 +92,6 @@ public enum FringeCornerAction: String, CaseIterable, Identifiable, Codable, Sen
         case .mute: return "Mute volume"
         case .screenshot: return "Screenshots"
         case .playPause: return "Play / Pause"
-        case .lockScreen: return "Lock Screen"
         }
     }
 
@@ -103,7 +101,6 @@ public enum FringeCornerAction: String, CaseIterable, Identifiable, Codable, Sen
         case .mute: return "Mute"
         case .screenshot: return "Screenshots"
         case .playPause: return "Play / Pause"
-        case .lockScreen: return "Lock"
         }
     }
 
@@ -113,7 +110,6 @@ public enum FringeCornerAction: String, CaseIterable, Identifiable, Codable, Sen
         case .mute: return "speaker.slash.fill"
         case .screenshot: return "camera.viewfinder"
         case .playPause: return "playpause.fill"
-        case .lockScreen: return "lock.fill"
         }
     }
 
@@ -127,8 +123,6 @@ public enum FringeCornerAction: String, CaseIterable, Identifiable, Codable, Sen
             self = .screenshot
         case "play / pause", "playpause", "play/pause", "media":
             self = .playPause
-        case "lock screen", "lock", "lock mac", "screen lock":
-            self = .lockScreen
         case "disabled", "none", "off":
             self = .none
         default:
@@ -275,8 +269,8 @@ public struct FringeSettings: Codable, Equatable, Sendable {
     public var bottomAction: FringeAction = .none
 
     /// Actions triggered by double-tapping the trackpad corners.
-    public var topLeftCornerAction: FringeCornerAction = .screenshot
-    public var topRightCornerAction: FringeCornerAction = .mute
+    public var topLeftCornerAction: FringeCornerAction = .none
+    public var topRightCornerAction: FringeCornerAction = .none
     public var bottomLeftCornerAction: FringeCornerAction = .none
     public var bottomRightCornerAction: FringeCornerAction = .none
 
@@ -294,6 +288,15 @@ public struct FringeSettings: Codable, Equatable, Sendable {
 
     /// A click from the Force Touch trackpad on every step.
     public var hapticFeedbackEnabled: Bool = true
+
+    /// Native HUD cards and island alerts in the notch.
+    public var hudFeedbackEnabled: Bool = true
+
+    /// Puts the pointer back where an edge slide started when the finger lifts.
+    public var restoresPointerAfterSlide: Bool = true
+
+    /// Requires pressing down on the trackpad (Force Click) while sliding.
+    public var requireForceClick: Bool = false
 
     public init() {}
 
@@ -314,6 +317,9 @@ public struct FringeSettings: Codable, Equatable, Sendable {
         stepDistance = try container.decodeIfPresent(Double.self, forKey: .stepDistance) ?? defaults.stepDistance
         modifierGuard = try container.decodeIfPresent(ModifierGuard.self, forKey: .modifierGuard) ?? defaults.modifierGuard
         hapticFeedbackEnabled = try container.decodeIfPresent(Bool.self, forKey: .hapticFeedbackEnabled) ?? defaults.hapticFeedbackEnabled
+        hudFeedbackEnabled = try container.decodeIfPresent(Bool.self, forKey: .hudFeedbackEnabled) ?? defaults.hudFeedbackEnabled
+        restoresPointerAfterSlide = try container.decodeIfPresent(Bool.self, forKey: .restoresPointerAfterSlide) ?? defaults.restoresPointerAfterSlide
+        requireForceClick = try container.decodeIfPresent(Bool.self, forKey: .requireForceClick) ?? defaults.requireForceClick
     }
 
     /// The action an edge is set to.
@@ -378,4 +384,16 @@ public struct FringeLiveState: Equatable, Sendable {
     public var activeAction: FringeAction = .none
 
     public init() {}
+}
+
+public struct FringeTouchPoint: Identifiable, Equatable, Sendable {
+    public let id: Int
+    public let position: CGPoint
+    public let isResting: Bool
+
+    public init(id: Int, position: CGPoint, isResting: Bool) {
+        self.id = id
+        self.position = position
+        self.isResting = isResting
+    }
 }

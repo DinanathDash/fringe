@@ -1,36 +1,60 @@
 # Changelog
 
-## [1.0.5] - 2026-11-05
+## [1.0.14] - 2026-11-29
 
-- Redesigned shelf widget into a calm, borderless 3x3 trackpad map matching native Droppy widget design (415 x 143 pt):
-- 3x3 physical map: corners in the corners, edges on the sides, each showing action glyph and short name (`Screenshots`, `Keyboard`, `Mute`, `Volume`, `Brightness`, `Play / Pause`, `Lock`, `Skip`, or `Off`).
-  - Position explains itself: moves gesture explanations into tooltips (`.help`).
-  - Unused spots show plain `Off` in tertiary text without card borders or frames.
-  - Replaced glass active pill with standard `DroppyWashCircleButtonStyle` pause/resume wash disc (`.accent(.green)` / `.neutral`).
-  - Centered "Paused" status indicator in the middle of the map when gestures are paused.
-  - Wrapped header around the camera notch via `ShelfWidgetNotchWrapRow` with `headerHeight: 34, minimumBandWidth: 64`.
-  - Header styling aligned to 12pt medium glyph + 12pt semibold title in secondary text.
-  - Paired/compact layout automatically switches to glyph-only map via `ViewThatFits(in: .horizontal)`.
-  - Bumped `minAPI` to `1.22.0` for wash controls and notch wrap row support.
-- Added Corner double-tap gestures with configurable actions for all four corners:
-  - Corner mute: double-tap a corner (default top-right) to mute/unmute your Mac.
-  - Screenshots: double-tap a corner (default top-left) to capture a full screenshot directly saved to your Desktop folder (`Screenshot YYYY-MM-DD at h.mm.ss a.png`).
-  - Play or pause: double-tap a corner to toggle media playback.
-  - Lock screen: double-tap a corner to immediately lock your display.
-  - Also configurable to Off for any corner in Settings.
-- Added "Skip tracks" sliding action on trackpad edges with dedicated icon (`forward.end.fill`):
-  - Slide along the edge to skip by exactly one track per swipe (forward/up or backward/down).
-  - Edges are dedicated to sliding gestures to eliminate gesture conflicts with corner double-taps.
-- Added explanatory captions to the "Accuracy", "Corners", and "Edges" section headers in Settings to explain edge width, start zone, and travel per step without custom slider rows.
-- Increased Accessibility status ("Granted" / "Required") font size in Settings for better legibility.
-- Improved edge drag palm rejection so active single-finger gestures are not cancelled prematurely by trackpad perimeter resting flags.
-- Fixed bottom edge swipe from right to left (decrement action): added generous start margin tolerance, prioritized horizontal motion in shared corner disambiguation, and expanded horizontal inward displacement so natural wrist rotation arcs don't cancel gestures.
-- Added configurable "Start zone" slider in Settings (15% to 50%, default 33%) allowing users to customize how far from each corner a drag can start.
-- Added Accessibility permission status row in Settings with an "Open Settings" button and automatic listener retry as soon as Accessibility is granted.
-- Added "Needs permission" status indicator in the shelf widget header when Accessibility is missing.
-- Added `.bottom` edge column to the shelf widget display.
-- Export logs now presents the save panel asynchronously via `panel.begin` instead of `runModal()`, preventing modal event loops from blocking Droppy's main thread and capture shortcuts.
-- Added bottom edge configuration with bi-directional adjustment (slide right from the left third to increase, slide left from the right third to decrease).
+- Paused gesture listening when a Mac user account is switched to the background or when displays sleep, preventing inactive user sessions from receiving trackpad input.
+- Added a Require Force Click option under Accuracy in Settings to only recognize edge drags while pressing down on the trackpad, stopping accidental palm brushes during typing.
+- Added comprehensive slide-level diagnostic logging for edge engagements, step counts, total travel, media key triggers, and gesture endings.
+
+## [1.0.13] - 2026-11-24
+
+- Hid the legacy Permissions section on Droppy hosts with DroppyKit 1.29 and later, where Droppy shows permissions under "What it can do", and added manifest capability reasons for Accessibility and Screen Recording.
+- Replaced static "Fringe" text in the shelf widget header with live gesture status (Active, Paused, or Needs access).
+- Unified shelf widget header button sizing to 28 pt (24 pt in tight rows) across solo, wrapped, and paired mounts.
+- Placed Open (secondary) on the left and Show in Finder (primary) on the right in the Screenshot saved HUD card.
+
+## [1.0.11] - 2026-11-15
+
+- Added an interactive trackpad visualizer in the expanded notch area to preview edge sliders, start zones, palm rejection, and live touches.
+- Added native HUD card previews with screenshot thumbnails when saving captures to the Desktop.
+- Added HUD feedback pills and alerts when pausing gestures or when Accessibility permission is missing.
+- Added Model Context Protocol tools for AI assistants to inspect status, toggle gestures, and adjust edge or corner assignments.
+- Added a reset button in Settings to restore standard edge sliders, corners, and sensitivity thresholds to their defaults.
+
+## [1.0.10] - 2026-11-14
+
+- Fixed the shelf widget beside another widget cutting its words short: each edge or corner that does something now gets its own row, where on the trackpad beside what it does, and the zones that are off share one last row.
+
+## [1.0.9] - 2026-11-14
+
+- Added Put the pointer back after a slide, on by default: when you lift your finger after an edge slide, the pointer returns to where it started.
+
+## [1.0.8] - 2026-11-13
+
+- Redesigned shelf widget into a calm, borderless 3x3 trackpad map matching native Droppy design (415 x 143 pt):
+  - Physical 3x3 layout with corners in corners and edges on sides, wrapping the camera notch via `ShelfWidgetNotchWrapRow`.
+  - Replaced glass active pill with standard `DroppyWashCircleButtonStyle` pause/resume wash control.
+  - Automatically switches to compact glyph-only layout in paired shelf widgets.
+- Added Corner double-tap gestures with configurable actions for all four corners (defaulting to Off):
+  - Corner mute: double-tap an assigned corner to mute/unmute your Mac.
+  - Screenshots: double-tap an assigned corner to capture a screenshot saved directly to Desktop.
+  - Play or pause: double-tap an assigned corner to toggle media playback.
+- Added "Skip tracks" sliding action on trackpad edges (`forward.end.fill`) to skip one track per swipe.
+- Added bottom edge configuration with bi-directional adjustment (slide right from left third to increase, slide left from right third to decrease).
+- Added configurable "Start zone" slider in Settings (15% to 50%, default 33%) to customize how far from corners a drag can begin.
+- Added explanatory captions to "Accuracy", "Corners", and "Edges" section headers in Settings.
+- Improved edge drag palm rejection so active gestures are not cancelled prematurely by trackpad perimeter resting flags.
+- Fixed bottom edge swipe decrement start margin tolerance and horizontal motion disambiguation.
+- Added Accessibility permission status row in Settings with an "Open Settings" button and automatic retry on grant.
+- Added "Needs permission" warning indicator in the shelf widget when Accessibility is missing.
+
+## [1.0.7] - 2026-11-13
+
+- Fixed Droppy crashing during an edge slide when Fringe's gestures were switched off, or Fringe was turned off, while the trackpad was still sending events.
+
+## [1.0.6] - 2026-11-09
+
+- Fixed Export Logs blocking capture shortcuts while its save dialog was open.
 
 ## [1.0.4] - 2026-11-05
 
@@ -57,10 +81,3 @@
 - Single-finger extreme edge dragging with direct drag and optional modifier key guards (Fn, Option, Control, Command).
 - Prevent background page scrolling by using single-finger edge tracking instead of two-finger gestures.
 - Full compliance with listen-only input tap guidelines (no swallowed or intercepted events).
-- Shelf widget now rises beside the camera notch via `ShelfWidgetNotchWrapRow` with zero empty band above it.
-- Simplified settings pane with sentence case throughout and a dedicated "Pause gestures" switch.
-- Keyboard shortcut button in settings linked directly to Droppy's Shortcuts page via `DropletShortcutsService`.
-- Built-in rotating file logger and diagnostic log exporter with zip archiving and Finder reveal.
-- Principal bundle loader class `FringePrincipal` conforming to `DropletPrincipal`.
-- Native macOS media key dispatch via public APIs, integrating directly with Droppy's notch HUD.
-- Enforced unique action assignment across trackpad edges with SF Symbol picker items.

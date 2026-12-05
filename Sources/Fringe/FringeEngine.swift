@@ -7,9 +7,28 @@ import AppKit
 import ApplicationServices
 import Combine
 import CoreGraphics
-import DroppyKit
+@_weakLinked import DroppyKit
 import Foundation
 import SwiftUI
+
+/// An observable stream of active touch points, isolated from FringeEngine so high-frequency
+/// trackpad events do not trigger redraws in other views (e.g. settings pane or shelf widget).
+@MainActor
+public final class FringeTouchStream: ObservableObject {
+    @Published public private(set) var touches: [FringeTouchPoint] = []
+
+    public init() {}
+
+    public func update(touches newTouches: [FringeTouchPoint]) {
+        guard touches != newTouches else { return }
+        touches = newTouches
+    }
+
+    public func clear() {
+        guard !touches.isEmpty else { return }
+        touches = []
+    }
+}
 
 /// Settings, live state and the edge listener's lifetime. The listener runs
 /// only while gestures are on (`FringeEdgeTap`).
@@ -26,6 +45,8 @@ public final class FringeEngine: ObservableObject {
     }
 
     @Published public private(set) var state: FringeLiveState = FringeLiveState()
+    public let touchStream = FringeTouchStream()
+    public private(set) var isVisualizerOpen = false
     @Published public private(set) var isAccessibilityGranted: Bool
     @Published public private(set) var isListening: Bool = false
 
@@ -33,6 +54,22 @@ public final class FringeEngine: ObservableObject {
     private var tap: (any FringeListening)?
     private var isLoadingSettings = false
     private var retryTimer: Timer?
+    private var screenshotProcess: Process?
+    private var screenshotDeadlineWorkItem: DispatchWorkItem?
+    /// True while Fringe has the pointer detached for the current slide.
+    private var isHoldingPointer = false
+    /// True once the current slide has stepped and committed a hold, even if
+    /// a stall has since let the pointer go; a clean lift then still puts it
+    /// back.
+    private var slideDidHold = false
+    /// Where the pointer was when the current slide engaged, in global
+    /// display coordinates (top-left origin); nil when this slide may not
+    /// hold the pointer.
+    private var slideStartPointer: CGPoint?
+    private static let screenshotDeadlineSeconds: TimeInterval = 10.0
+    private var lifecycleCancellable: AnyCancellable?
+    private var sessionObservers: [NSObjectProtocol] = []
+    private var isSessionActive = true
 
     /// Injected so tests can fake Accessibility and the event tap.
     private let isAccessibilityTrusted: () -> Bool
@@ -61,18 +98,39 @@ public final class FringeEngine: ObservableObject {
 
     public func start(with host: DropletHost?) {
         self.host = host
-        FringeLog.info("FringeEngine starting")
+        isSessionActive = isCurrentSessionOnConsole
+        FringeLog.info("FringeEngine starting (sessionActive: \(isSessionActive))")
         host?.log.info("FringeEngine starting")
         loadSettings()
+        setupAppLifecycleObservers()
         refreshAccessibilityStatus()
         applySettings()
+    }
+
+    public func setVisualizerOpen(_ isOpen: Bool) {
+        guard isVisualizerOpen != isOpen else { return }
+        isVisualizerOpen = isOpen
+        tap?.setVisualizerOpen(isOpen)
+        if !isOpen {
+            touchStream.clear()
+        }
     }
 
     public func stop() {
         FringeLog.info("FringeEngine stopping")
         host?.log.info("FringeEngine stopping")
+        lifecycleCancellable?.cancel()
+        lifecycleCancellable = nil
+        for observer in sessionObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+        sessionObservers.removeAll()
+        dismissAccessibilityAlert()
         stopRetryTimer()
         stopListening()
+        stopScreenshotProcess()
+        // Defensive: whatever the flag says, never leave the pointer held.
+        releasePointer(restore: false, force: true)
         host = nil
     }
 
@@ -86,20 +144,33 @@ public final class FringeEngine: ObservableObject {
         isLoadingSettings = true
         settings = stored
         isLoadingSettings = false
+        FringeLog.info("Settings loaded: modifierGuard=\(settings.modifierGuard.rawValue) (\(settings.modifierGuard.label)), edges=[L:\(settings.leftAction.label), R:\(settings.rightAction.label), T:\(settings.topAction.label), B:\(settings.bottomAction.label)], restoresPointer=\(settings.restoresPointerAfterSlide), requireForceClick=\(settings.requireForceClick), haptics=\(settings.hapticFeedbackEnabled)")
     }
 
     private func saveSettings() {
         guard !isLoadingSettings, let preferences = host?.preferences else { return }
         preferences.setValue(settings, forKey: Self.preferencesKey)
+        FringeLog.debug("Settings saved: modifierGuard=\(settings.modifierGuard.rawValue) (\(settings.modifierGuard.label))")
     }
 
     // MARK: - Listener
 
     private func applySettings() {
+        if !settings.restoresPointerAfterSlide {
+            releasePointer(restore: false)
+        }
         guard host != nil else { return }
+        guard isSessionActive else {
+            FringeLog.info("FringeEngine skipping listener start: user session is inactive")
+            stopListening()
+            stopRetryTimer()
+            stopScreenshotProcess()
+            return
+        }
         guard settings.isEnabled else {
             stopListening()
             stopRetryTimer()
+            stopScreenshotProcess()
             return
         }
 
@@ -114,8 +185,10 @@ public final class FringeEngine: ObservableObject {
         stopRetryTimer()
 
         let config = FringeGestureConfig(settings: settings)
+        FringeLog.info("Applying settings: enabled=\(settings.isEnabled), modifierGuard=\(settings.modifierGuard.rawValue) (\(settings.modifierGuard.label)), forceClick=\(settings.requireForceClick), margin=\(Int((settings.edgeMarginFraction * 100).rounded()))%, startZone=\(Int((settings.startZoneFraction * 100).rounded()))%, stepDist=\(Int((settings.stepDistance * 100).rounded()))%")
         if let tap, tap.isRunning {
             tap.update(config)
+            tap.setVisualizerOpen(isVisualizerOpen)
             isListening = true
             return
         }
@@ -126,6 +199,7 @@ public final class FringeEngine: ObservableObject {
             self?.apply(effect)
         }
         self.tap = tap
+        tap.setVisualizerOpen(isVisualizerOpen)
         tap.start()
         isListening = tap.isRunning
 
@@ -137,10 +211,13 @@ public final class FringeEngine: ObservableObject {
     private func stopListening() {
         tap?.stop()
         tap = nil
+        // The stopped listener forgets its slide without a disengaged effect.
+        releasePointer(restore: false)
         isListening = false
         if state != FringeLiveState() {
             state = FringeLiveState()
         }
+        touchStream.clear()
     }
 
     // MARK: - Accessibility Retry
@@ -162,6 +239,7 @@ public final class FringeEngine: ObservableObject {
     private func checkAccessibilityAndRetry() {
         guard settings.isEnabled else {
             stopRetryTimer()
+            dismissAccessibilityAlert()
             return
         }
         let granted = isAccessibilityTrusted()
@@ -170,17 +248,35 @@ public final class FringeEngine: ObservableObject {
             if granted {
                 FringeLog.info("Fringe: Accessibility granted, starting listener")
                 host?.log.info("Fringe: Accessibility granted, starting listener")
+                dismissAccessibilityAlert()
                 applySettings()
+            } else {
+                FringeLog.warning("Fringe: Accessibility revoked while enabled")
+                host?.log.error("Fringe: Accessibility revoked while enabled")
+                postAccessibilityAlert()
+                stopListening()
             }
         } else if granted && !isListening {
+            dismissAccessibilityAlert()
             applySettings()
+        } else if !granted && isListening {
+            postAccessibilityAlert()
+            stopListening()
         }
     }
 
     public func refreshAccessibilityStatus() {
+        let wasGranted = isAccessibilityGranted
         isAccessibilityGranted = isAccessibilityTrusted()
-        if isAccessibilityGranted && settings.isEnabled && !isListening {
-            applySettings()
+        if isAccessibilityGranted {
+            dismissAccessibilityAlert()
+            if settings.isEnabled && !isListening {
+                applySettings()
+            }
+        } else if wasGranted && settings.isEnabled {
+            postAccessibilityAlert()
+            stopListening()
+            startRetryTimer()
         }
     }
 
@@ -193,6 +289,100 @@ public final class FringeEngine: ObservableObject {
         }
     }
 
+    // MARK: - Lifecycle & App Focus Observers
+
+    private func setupAppLifecycleObservers() {
+        lifecycleCancellable = NotificationCenter.default
+            .publisher(for: NSApplication.didBecomeActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.refreshAccessibilityStatus()
+                }
+            }
+
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        let resignObserver = workspaceCenter.addObserver(
+            forName: NSWorkspace.sessionDidResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleSessionActiveChanged(isActive: false, reason: "session resigned active")
+            }
+        }
+
+        let becomeObserver = workspaceCenter.addObserver(
+            forName: NSWorkspace.sessionDidBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleSessionActiveChanged(isActive: true, reason: "session became active")
+            }
+        }
+
+        let sleepObserver = workspaceCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleSessionActiveChanged(isActive: false, reason: "screens did sleep")
+            }
+        }
+
+        let wakeObserver = workspaceCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleSessionActiveChanged(isActive: true, reason: "screens did wake")
+            }
+        }
+
+        sessionObservers = [resignObserver, becomeObserver, sleepObserver, wakeObserver]
+    }
+
+    private func handleSessionActiveChanged(isActive: Bool, reason: String) {
+        let currentlyOnConsole = isCurrentSessionOnConsole
+        let shouldBeActive = isActive && currentlyOnConsole
+        guard isSessionActive != shouldBeActive else { return }
+        isSessionActive = shouldBeActive
+
+        if shouldBeActive {
+            FringeLog.info("FringeEngine resumed (\(reason))")
+            refreshAccessibilityStatus()
+            if settings.isEnabled && !isListening {
+                applySettings()
+            }
+        } else {
+            FringeLog.info("FringeEngine paused (\(reason))")
+            stopListening()
+            stopRetryTimer()
+            releasePointer(restore: false, force: true)
+        }
+    }
+
+    private var isCurrentSessionOnConsole: Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+              let onConsole = session["kCGSSessionOnConsoleKey"] as? Bool else { return true }
+        return onConsole
+    }
+
+    // MARK: - Accessibility HUD Alerts
+
+    private func postAccessibilityAlert() {
+        FringeHUD.presentAccessibilityAlert(host: host) { [weak self] in
+            self?.openAccessibilitySettings()
+        }
+    }
+
+    private func dismissAccessibilityAlert() {
+        FringeHUD.dismissAccessibilityAlert(host: host)
+    }
+
     // MARK: - Gestures
 
     private func apply(_ effect: FringeGestureEffect) {
@@ -201,14 +391,178 @@ public final class FringeEngine: ObservableObject {
             state.isEngaged = true
             state.activeEdge = edge
             state.activeAction = action
-        case .disengaged:
+            beginPointerSlide()
+        case let .disengaged(liftedAll):
+            // Only a slide that ended with every finger lifted puts the
+            // pointer back; any other end just lets it go where it is.
+            releasePointer(restore: liftedAll)
             state.isEngaged = false
             state.activeEdge = nil
             state.activeAction = .none
-        case .stepped, .cornerTriggered:
+        case let .cornerTriggered(corner, action):
+            FringeLog.info("Corner double-tap triggered: \(corner.label) for \(action.label)")
+            if action == .screenshot {
+                takeScreenshot()
+            }
             guard settings.hapticFeedbackEnabled else { return }
             // .levelChange is the firm click macOS uses between pressure levels.
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        case .stepped:
+            holdPointerIfWanted()
+            guard settings.hapticFeedbackEnabled else { return }
+            // .levelChange is the firm click macOS uses between pressure levels.
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        case let .touchesUpdated(touches):
+            touchStream.update(touches: touches)
+        case .slideStalled:
+            // No gesture event for a while: a lift may have been missed, or
+            // the finger is resting. Let the pointer go but keep the start,
+            // so the next step re-holds and a clean lift still puts it back.
+            suspendPointerHold()
+        }
+    }
+
+    // MARK: - Pointer hold
+
+    /// A slide engaged: remember where the pointer is, if this slide may
+    /// hold it. Nothing is held yet, so a pointer move that merely starts in
+    /// an edge zone is never frozen.
+    private func beginPointerSlide() {
+        releasePointer(restore: false)
+        guard settings.restoresPointerAfterSlide, (!Self.isAnyMouseButtonDown || settings.requireForceClick) else { return }
+        slideStartPointer = CGEvent(source: nil)?.location
+    }
+
+    /// The slide's first step commits the hold: the pointer is detached from
+    /// the trackpad, best effort (macOS honours it only while Droppy is the
+    /// foreground app). The tap stays listen-only. Main thread only.
+    private func holdPointerIfWanted() {
+        guard settings.restoresPointerAfterSlide, !isHoldingPointer,
+              slideStartPointer != nil, (!Self.isAnyMouseButtonDown || settings.requireForceClick) else { return }
+        isHoldingPointer = true
+        slideDidHold = true
+        CGAssociateMouseAndMouseCursorPosition(0)
+        FringeLog.debug("Pointer hold engaged (start: \(slideStartPointer.map { "(\(Int($0.x)), \(Int($0.y)))" } ?? "nil"))")
+    }
+
+    /// A stalled slide: re-associate the pointer, keep the slide's start.
+    /// A missed lift can never end in a clean lift of this touch (a new
+    /// finger has a new key), so the start is only ever used by this slide.
+    private func suspendPointerHold() {
+        guard isHoldingPointer else { return }
+        isHoldingPointer = false
+        CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
+    /// Ends the slide's hold and forgets its start. With `restore`, and only
+    /// when this slide committed a hold and no mouse button is down (or when
+    /// the button was held specifically for Force Click), the
+    /// pointer goes back to where the slide started if it moved; then it
+    /// always follows the trackpad again (which also cancels the warp's
+    /// local-event suppression). `force` re-associates even when the flags
+    /// say nothing is held.
+    private func releasePointer(restore: Bool, force: Bool = false) {
+        let wasHolding = isHoldingPointer
+        let didHold = slideDidHold
+        let start = slideStartPointer
+        isHoldingPointer = false
+        slideDidHold = false
+        slideStartPointer = nil
+        guard wasHolding || didHold || force else { return }
+        if restore, didHold, (!Self.isAnyMouseButtonDown || settings.requireForceClick),
+           let start, let current = CGEvent(source: nil)?.location,
+           hypot(current.x - start.x, current.y - start.y) > 1 {
+            CGWarpMouseCursorPosition(start)
+            FringeLog.debug("Pointer restored to (\(Int(start.x)), \(Int(start.y))) from (\(Int(current.x)), \(Int(current.y)))")
+        } else if wasHolding || didHold {
+            FringeLog.debug("Pointer released without restore (restore=\(restore), didHold=\(didHold))")
+        }
+        CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
+    /// A click-drag or drag lock is in progress: never hold or move the
+    /// pointer then, or the dragged item would move with it.
+    private static var isAnyMouseButtonDown: Bool {
+        [CGMouseButton.left, .right, .center].contains {
+            CGEventSource.buttonState(.combinedSessionState, button: $0)
+        }
+    }
+
+    // MARK: - Screenshot
+
+    func takeScreenshot() {
+        stopScreenshotProcess()
+
+        let desktopURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory() + "/Desktop")
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd 'at' h.mm.ss\u{202F}a"
+        let dateStr = formatter.string(from: Date())
+        let filename = "Screenshot \(dateStr).png"
+        let destinationURL = desktopURL.appendingPathComponent(filename)
+
+        // droppykit-lint: allow process: macOS /usr/sbin/screencapture for corner double-tap screenshot action; runs with terminationHandler, 10s deadline, group kill(-pid, SIGTERM), and cancellation in stop()/deactivate()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = [destinationURL.path]
+
+        process.terminationHandler = { [weak self, weak process] proc in
+            let status = proc.terminationStatus
+            Task { @MainActor [weak self, weak process] in
+                guard let self, self.screenshotProcess === process else { return }
+                self.screenshotDeadlineWorkItem?.cancel()
+                self.screenshotDeadlineWorkItem = nil
+                self.screenshotProcess = nil
+                if status == 0 {
+                    if self.settings.hudFeedbackEnabled {
+                        FringeHUD.presentScreenshot(url: destinationURL, host: self.host)
+                    }
+                } else {
+                    FringeLog.error("Screenshot process failed with exit code \(status)")
+                }
+            }
+        }
+
+        do {
+            try process.run()
+            screenshotProcess = process
+
+            let deadlineItem = DispatchWorkItem { [weak self, weak process] in
+                Task { @MainActor [weak self, weak process] in
+                    guard let self, let process, self.screenshotProcess === process else { return }
+                    if process.isRunning {
+                        FringeLog.warning("Screenshot process exceeded deadline; terminating")
+                        Self.terminateProcess(process)
+                    }
+                    self.screenshotProcess = nil
+                    self.screenshotDeadlineWorkItem = nil
+                }
+            }
+            screenshotDeadlineWorkItem = deadlineItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.screenshotDeadlineSeconds, execute: deadlineItem)
+        } catch {
+            FringeLog.error("Failed to run screenshot process: \(error.localizedDescription)")
+            stopScreenshotProcess()
+        }
+    }
+
+    func stopScreenshotProcess() {
+        screenshotDeadlineWorkItem?.cancel()
+        screenshotDeadlineWorkItem = nil
+        if let process = screenshotProcess {
+            if process.isRunning {
+                Self.terminateProcess(process)
+            }
+            screenshotProcess = nil
+        }
+    }
+
+    private static func terminateProcess(_ process: Process) {
+        let pid = process.processIdentifier
+        process.terminate()
+        if pid > 0 {
+            kill(-pid, SIGTERM)
         }
     }
 }
@@ -229,6 +583,7 @@ struct FringeGestureConfig: Sendable, Equatable {
     var startZoneFraction: CGFloat
     var stepDistance: CGFloat
     var modifierGuard: ModifierGuard
+    var requireForceClick: Bool
 
     init(settings: FringeSettings) {
         leftAction = settings.leftAction
@@ -246,6 +601,7 @@ struct FringeGestureConfig: Sendable, Equatable {
         stepDistance = CGFloat(min(max(settings.stepDistance, FringeSettings.stepDistanceRange.lowerBound),
                                    FringeSettings.stepDistanceRange.upperBound))
         modifierGuard = settings.modifierGuard
+        requireForceClick = settings.requireForceClick
     }
 
     func action(for edge: FringeEdge) -> FringeAction {
@@ -269,9 +625,13 @@ struct FringeGestureConfig: Sendable, Equatable {
 
 enum FringeGestureEffect: Sendable, Equatable {
     case engaged(FringeEdge, FringeAction)
-    case disengaged
+    /// `liftedAll`: the slide ended because every finger left the trackpad.
+    case disengaged(liftedAll: Bool)
     case stepped(FringeAction, increase: Bool)
     case cornerTriggered(FringeCorner, FringeCornerAction)
+    case touchesUpdated([FringeTouchPoint])
+    /// An engaged slide has had no gesture event for `stallInterval`.
+    case slideStalled
 }
 
 /// Implemented by FringeEdgeTap, and by a fake in tests.
@@ -281,6 +641,7 @@ protocol FringeListening: AnyObject {
     func start()
     func stop()
     func update(_ config: FringeGestureConfig)
+    func setVisualizerOpen(_ isOpen: Bool)
 }
 
 /// A listen-only tap on trackpad gesture events, on the main run loop, as
@@ -292,13 +653,28 @@ protocol FringeListening: AnyObject {
 /// callback does as little as it can: read the touches, step the tracker,
 /// post a key when a step lands. Every member is used on the main thread
 /// only.
+///
+/// The tap never holds this object directly. It holds a retained
+/// `FringeEdgeTapReceiver` with a weak reference back, and that receiver is
+/// let go only on a later turn of the main run loop after `stop()`: SkyLight
+/// hands the callback a batch of events per message, so a callback can
+/// still arrive after the listener stopped or was released mid-batch. Up to
+/// 1.0.6 the tap held this object unretained, and such a late callback ran
+/// on freed memory (crash reports: a jump to address 0 from `handle`, and a
+/// release of freed storage in `endGesture`).
 @MainActor
 final class FringeEdgeTap: FringeListening {
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
+    private var receiver: Unmanaged<FringeEdgeTapReceiver>?
     private var config: FringeGestureConfig
     private var tracker = FringeGestureTracker()
     private let onEffect: (FringeGestureEffect) -> Void
+    private var isVisualizerOpen = false
+    private var stallWorkItem: DispatchWorkItem?
+    /// How long an engaged slide may go without a gesture event before a
+    /// missed lift is assumed.
+    static let stallInterval: TimeInterval = 0.5
 
     var isRunning: Bool { tap != nil }
 
@@ -309,10 +685,16 @@ final class FringeEdgeTap: FringeListening {
 
     func update(_ config: FringeGestureConfig) {
         self.config = config
+        FringeLog.info("Listener config updated: modifierGuard=\(config.modifierGuard.rawValue) (\(config.modifierGuard.label)), forceClick=\(config.requireForceClick)")
+    }
+
+    func setVisualizerOpen(_ isOpen: Bool) {
+        self.isVisualizerOpen = isOpen
     }
 
     func start() {
         guard tap == nil else { return }
+        let receiver = Unmanaged.passRetained(FringeEdgeTapReceiver(listener: self))
         // droppykit-lint: allow event-tap: Fringe's one input, a listen-only tap on trackpad gesture events (never keys); it never alters or drops an event, and it runs only while gestures are on
         guard let tap = CGEvent.tapCreate(
             tap: .cghidEventTap,
@@ -323,19 +705,24 @@ final class FringeEdgeTap: FringeListening {
                 // The source is on the main run loop, so this is the main thread.
                 guard let info else { return Unmanaged.passUnretained(event) }
                 MainActor.assumeIsolated {
-                    Unmanaged<FringeEdgeTap>.fromOpaque(info).takeUnretainedValue().handle(type, event)
+                    // The receiver is retained by the tap; its listener may be
+                    // gone, and then the event is left alone.
+                    _ = Unmanaged<FringeEdgeTapReceiver>.fromOpaque(info).takeUnretainedValue().listener?.handle(type, event)
                 }
                 return Unmanaged.passUnretained(event)
             },
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
+            userInfo: receiver.toOpaque()
         ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            receiver.release()
             FringeLog.warning("Fringe: the trackpad listener could not start; Droppy needs Accessibility")
             return
         }
         self.tap = tap
         self.source = source
+        self.receiver = receiver
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+        FringeLog.info("Trackpad gesture listener started (modifierGuard: \(config.modifierGuard.label), forceClick: \(config.requireForceClick))")
     }
 
     func stop() {
@@ -348,11 +735,26 @@ final class FringeEdgeTap: FringeListening {
         tap = nil
         source = nil
         tracker = FringeGestureTracker()
+        cancelStallCheck()
+        if let receiver {
+            self.receiver = nil
+            receiver.takeUnretainedValue().listener = nil
+            // Let go on a later turn, once the batch SkyLight may be
+            // delivering right now has run out.
+            DispatchQueue.main.async { receiver.release() }
+        }
+        FringeLog.info("Trackpad gesture listener stopped")
     }
 
-    private func handle(_ type: CGEventType, _ event: CGEvent) {
+    fileprivate func handle(_ type: CGEventType, _ event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            // Events went by unseen, perhaps the lift: end the slide, and let
+            // no finger still down start another until every finger lifts.
+            cancelStallCheck()
+            for effect in tracker.abandonUntilLift() {
+                onEffect(effect)
+            }
             return
         }
         guard tap != nil,
@@ -372,8 +774,17 @@ final class FringeEdgeTap: FringeListening {
             }
         guard !touches.isEmpty else { return }
 
+        if isVisualizerOpen {
+            let activeTouches = touches
+                .filter { $0.phase != .ended && $0.phase != .cancelled }
+                .map { FringeTouchPoint(id: $0.key, position: $0.position, isResting: $0.isResting) }
+            onEffect(.touchesUpdated(activeTouches))
+        }
+
         let flags = NSEvent.ModifierFlags(rawValue: UInt(CGEventSource.flagsState(.combinedSessionState).rawValue))
         for effect in tracker.handle(touches, flags: flags, config: config) {
+            // An effect can switch the gestures off, which stops this listener.
+            guard self.tap != nil else { return }
             switch effect {
             case let .stepped(action, increase):
                 FringeMediaKeys.step(action, increase: increase)
@@ -384,10 +795,44 @@ final class FringeEdgeTap: FringeListening {
             }
             onEffect(effect)
         }
+        if tracker.isEngaged {
+            rescheduleStallCheck()
+        } else {
+            cancelStallCheck()
+        }
     }
 
-    // The tap holds this object unretained; the engine owns it and stops it
-    // before letting it go.
+    private func rescheduleStallCheck() {
+        stallWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.slideStalled() }
+        }
+        stallWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.stallInterval, execute: item)
+    }
+
+    private func cancelStallCheck() {
+        stallWorkItem?.cancel()
+        stallWorkItem = nil
+    }
+
+    private func slideStalled() {
+        stallWorkItem = nil
+        guard tap != nil, tracker.isEngaged else { return }
+        FringeLog.info("Slide stalled: no gesture events for \(Self.stallInterval)s")
+        onEffect(.slideStalled)
+    }
+}
+
+/// What the event tap holds: retained by the tap, pointing back weakly, so
+/// a callback that arrives after the listener is gone finds nothing to call.
+@MainActor
+final class FringeEdgeTapReceiver {
+    weak var listener: FringeEdgeTap?
+
+    init(listener: FringeEdgeTap) {
+        self.listener = listener
+    }
 }
 
 struct FringeTouch {
@@ -448,6 +893,9 @@ struct FringeGestureTracker {
     private var lastCornerTap: CornerTapRecord?
     private var didStepDuringGesture: Bool = false
     private var hasSkippedTrackDuringSwipe: Bool = false
+    private var didLogModifierRejection: Bool = false
+    private var didLogForceClickRejection: Bool = false
+    private var totalStepsInSlide: Int = 0
 
     /// A touch that landed in a shared corner and has not moved far enough
     /// to say which edge it means, the edges it can still start and where it
@@ -456,7 +904,25 @@ struct FringeGestureTracker {
     private var pendingEdges: [FringeEdge] = []
     private var pendingStart: CGPoint = .zero
 
-    private var isEngaged: Bool { trackedTouchKey != nil }
+    var isEngaged: Bool { trackedTouchKey != nil }
+
+    /// Set when events were missed: no touch starts a slide or a corner tap
+    /// until every finger has lifted.
+    private var disqualifiesUntilLift = false
+
+    /// Events were missed (the tap was disabled): end any slide without a
+    /// clean lift, and ignore every touch until the trackpad is clear.
+    mutating func abandonUntilLift() -> [FringeGestureEffect] {
+        var effects: [FringeGestureEffect] = []
+        endGesture(&effects)
+        disqualifiesUntilLift = true
+        activeTapCandidate = nil
+        lastCornerTap = nil
+        didLogModifierRejection = false
+        didLogForceClickRejection = false
+        totalStepsInSlide = 0
+        return effects
+    }
 
     mutating func handle(
         _ rawTouches: [FringeTouch],
@@ -472,6 +938,12 @@ struct FringeGestureTracker {
             disqualifiedTouches.remove(touch.key)
 
             if touch.phase == .ended, let candidate = activeTapCandidate, candidate.touchKey == touch.key {
+                defer { activeTapCandidate = nil }
+                guard config.modifierGuard.matches(flags: flags) else {
+                    lastCornerTap = nil
+                    continue
+                }
+
                 let duration = now - candidate.startTime
                 let totalDisp = hypot(touch.position.x - candidate.startPos.x, touch.position.y - candidate.startPos.y)
                 let maxDisp = max(candidate.maxDisplacement, totalDisp)
@@ -492,14 +964,17 @@ struct FringeGestureTracker {
                         }
                     }
                 }
-                activeTapCandidate = nil
             }
 
             if touch.key == pendingTouchKey {
                 clearPending()
             }
             if touch.key == trackedTouchKey {
-                endGesture(&effects)
+                // A clean lift with nothing left on the trackpad; a cancelled
+                // touch or another finger still down is not.
+                let liftedAll = touch.phase == .ended
+                    && !rawTouches.contains { $0.phase != .ended && $0.phase != .cancelled }
+                endGesture(&effects, liftedAll: liftedAll)
             }
         }
 
@@ -512,7 +987,26 @@ struct FringeGestureTracker {
             seenTouches.removeAll()
             disqualifiedTouches.removeAll()
             activeTapCandidate = nil
+            disqualifiesUntilLift = false
+            didLogModifierRejection = false
+            didLogForceClickRejection = false
+            totalStepsInSlide = 0
             return effects
+        }
+
+        // After missed events, every finger still down is ignored. A set of
+        // touches that all just began means the old fingers are gone.
+        if disqualifiesUntilLift {
+            if surfaceTouches.allSatisfy({ $0.phase == .began }) {
+                disqualifiesUntilLift = false
+            } else {
+                for touch in surfaceTouches {
+                    seenTouches.insert(touch.key)
+                    disqualifiedTouches.insert(touch.key)
+                }
+                activeTapCandidate = nil
+                return effects
+            }
         }
 
         // A resting palm or a second finger is never an edge drag: stop, and
@@ -530,16 +1024,44 @@ struct FringeGestureTracker {
                 seenTouches.insert(touch.key)
             } else {
                 activeTapCandidate = nil
+                if !config.modifierGuard.matches(flags: flags) {
+                    lastCornerTap = nil
+                }
             }
             return effects
         }
 
         // The key the user asked to hold, if any.
         guard config.modifierGuard.matches(flags: flags) else {
+            if isEngaged {
+                FringeLog.info("Edge disengaged: modifierGuard '\(config.modifierGuard.label)' released")
+            } else if config.modifierGuard != .none, !didLogModifierRejection {
+                didLogModifierRejection = true
+                FringeLog.debug("Touch ignored: modifierGuard '\(config.modifierGuard.label)' not held (active flags: 0x\(String(flags.rawValue, radix: 16)))")
+            }
             endGesture(&effects)
             activeTapCandidate = nil
+            lastCornerTap = nil
             return effects
         }
+        didLogModifierRejection = false
+
+        if config.requireForceClick {
+            let isMouseButtonDown = CGEventSource.buttonState(.combinedSessionState, button: .left)
+            if !isMouseButtonDown {
+                if isEngaged {
+                    FringeLog.info("Edge disengaged: Force click released")
+                } else if !didLogForceClickRejection {
+                    didLogForceClickRejection = true
+                    FringeLog.debug("Touch ignored: requireForceClick enabled and trackpad not pressed")
+                }
+                endGesture(&effects)
+                activeTapCandidate = nil
+                lastCornerTap = nil
+                return effects
+            }
+        }
+        didLogForceClickRejection = false
 
         let margin = config.margin
 
@@ -583,6 +1105,7 @@ struct FringeGestureTracker {
                 hasWanderedIntoCenter = pos.y > maxInwardHorizontalDisplacement
             }
             if hasWanderedIntoCenter {
+                FringeLog.info("Edge disengaged: wandered into center from \(edge.label)")
                 endGesture(&effects)
                 return effects
             }
@@ -606,12 +1129,17 @@ struct FringeGestureTracker {
                         effects.append(.stepped(.media, increase: true))
                         hasSkippedTrackDuringSwipe = true
                         didStepDuringGesture = true
+                        totalStepsInSlide += 1
+                        FringeLog.info("Edge step: media skip track forward (total steps: \(totalStepsInSlide))")
                     }
                 } else {
-                    for _ in 0..<min(4, steps) {
+                    let count = min(4, steps)
+                    for _ in 0..<count {
                         effects.append(.stepped(trackedAction, increase: true))
                     }
                     didStepDuringGesture = true
+                    totalStepsInSlide += count
+                    FringeLog.info("Edge step: \(trackedAction.label) +\(count) (total steps: \(totalStepsInSlide), accumulated delta: \(String(format: "%.3f", accumulatedDelta)))")
                 }
             } else if accumulatedDelta <= -stepDist {
                 let steps = Int((-accumulatedDelta) / stepDist)
@@ -621,12 +1149,17 @@ struct FringeGestureTracker {
                         effects.append(.stepped(.media, increase: false))
                         hasSkippedTrackDuringSwipe = true
                         didStepDuringGesture = true
+                        totalStepsInSlide += 1
+                        FringeLog.info("Edge step: media skip track backward (total steps: \(totalStepsInSlide))")
                     }
                 } else {
-                    for _ in 0..<min(4, steps) {
+                    let count = min(4, steps)
+                    for _ in 0..<count {
                         effects.append(.stepped(trackedAction, increase: false))
                     }
                     didStepDuringGesture = true
+                    totalStepsInSlide += count
+                    FringeLog.info("Edge step: \(trackedAction.label) -\(count) (total steps: \(totalStepsInSlide), accumulated delta: \(String(format: "%.3f", accumulatedDelta)))")
                 }
             }
             return effects
@@ -709,7 +1242,7 @@ struct FringeGestureTracker {
             guard let edge = Self.cornerEdge(of: edges, from: pendingStart, to: touch) else { return }
             let start = pendingStart
             clearPending()
-            engage(edge, action: config.action(for: edge), touchKey: touchKey, from: start, effects: &effects)
+            engage(edge, action: config.action(for: edge), touchKey: touchKey, from: start, forceClick: config.requireForceClick, effects: &effects)
             return
         }
         clearPending()
@@ -720,7 +1253,7 @@ struct FringeGestureTracker {
             pendingEdges = edges
             pendingStart = pos
         } else if let edge = edges.first {
-            engage(edge, action: config.action(for: edge), touchKey: touchKey, from: pos, effects: &effects)
+            engage(edge, action: config.action(for: edge), touchKey: touchKey, from: pos, forceClick: config.requireForceClick, effects: &effects)
         }
     }
 
@@ -789,7 +1322,7 @@ struct FringeGestureTracker {
         return edges.first { $0.tracksVerticalMovement == isMostlyVertical } ?? edges.first
     }
 
-    private mutating func engage(_ edge: FringeEdge, action: FringeAction, touchKey: Int, from start: CGPoint, effects: inout [FringeGestureEffect]) {
+    private mutating func engage(_ edge: FringeEdge, action: FringeAction, touchKey: Int, from start: CGPoint, forceClick: Bool = false, effects: inout [FringeGestureEffect]) {
         trackedTouchKey = touchKey
         trackedEdge = edge
         trackedAction = action
@@ -798,9 +1331,11 @@ struct FringeGestureTracker {
         case .top, .bottom: lastPos = start.x
         }
         accumulatedDelta = 0
+        totalStepsInSlide = 0
         didStepDuringGesture = false
         hasSkippedTrackDuringSwipe = false
         effects.append(.engaged(edge, action))
+        FringeLog.info("Edge engaged: \(edge.label) for \(action.label) (start: (\(String(format: "%.2f", start.x)), \(String(format: "%.2f", start.y))), forceClick: \(forceClick))")
     }
 
     private mutating func clearPending() {
@@ -808,14 +1343,18 @@ struct FringeGestureTracker {
         pendingEdges = []
     }
 
-    private mutating func endGesture(_ effects: inout [FringeGestureEffect]) {
+    private mutating func endGesture(_ effects: inout [FringeGestureEffect], liftedAll: Bool = false) {
         if isEngaged {
-            effects.append(.disengaged)
+            effects.append(.disengaged(liftedAll: liftedAll))
+            let edgeLabel = trackedEdge?.label ?? "unknown"
+            let actionLabel = trackedAction.label
+            FringeLog.info("Edge disengaged: \(edgeLabel) for \(actionLabel) (steps: \(totalStepsInSlide), liftedAll: \(liftedAll), didStep: \(didStepDuringGesture))")
         }
         trackedTouchKey = nil
         trackedEdge = nil
         trackedAction = .none
         accumulatedDelta = 0
+        totalStepsInSlide = 0
         didStepDuringGesture = false
         hasSkippedTrackDuringSwipe = false
         clearPending()
@@ -851,6 +1390,7 @@ enum FringeMediaKeys {
     private static let illuminationDown: Int32 = 22
 
     static func step(_ action: FringeAction, increase: Bool) {
+        FringeLog.info("Posting media key step for \(action.label) (\(increase ? "+" : "-"))")
         switch action {
         case .volume:
             post(increase ? soundUp : soundDown)
@@ -875,47 +1415,13 @@ enum FringeMediaKeys {
 
     static func performCornerAction(_ action: FringeCornerAction) {
         switch action {
-        case .none:
+        case .none, .screenshot:
             break
         case .mute:
             mute()
-        case .screenshot:
-            takeDirectScreenshot()
         case .playPause:
             playPause()
-        case .lockScreen:
-            lockScreen()
         }
-    }
-
-    private typealias SACLockScreenImmediateFunc = @convention(c) () -> Int32
-
-    static func lockScreen() {
-        guard let handle = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY) else {
-            return
-        }
-        defer { dlclose(handle) }
-        guard let sym = dlsym(handle, "SACLockScreenImmediate") else {
-            return
-        }
-        let function = unsafeBitCast(sym, to: SACLockScreenImmediateFunc.self)
-        _ = function()
-    }
-
-    static func takeDirectScreenshot() {
-        let desktopURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory() + "/Desktop")
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd 'at' h.mm.ss\u{202F}a"
-        let dateStr = formatter.string(from: Date())
-        let filename = "Screenshot \(dateStr).png"
-        let destinationURL = desktopURL.appendingPathComponent(filename)
-
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        task.arguments = [destinationURL.path]
-        try? task.run()
     }
 
     /// One key press and its release, as system-defined events (subtype 8).

@@ -1,23 +1,31 @@
 {
   "id": "fringe",
   "name": "Fringe",
-  "version": "1.0.5",
+  "version": "1.0.14",
   "summary": "Volume and brightness from your trackpad's edges",
   "description": "Fringe turns the edges of your trackpad into sliders. Start a one-finger drag in a corner and slide along the edge: the left edge sets the volume, the right edge the display brightness and the top edge the keyboard backlight, with a click from the Force Touch trackpad at every step and Droppy's own HUD in the notch.\n\nFringe only listens to the trackpad and never blocks a touch. A resting palm or a second finger never counts, a drag that wanders into the middle stops, and you can ask for a key to be held while you drag. Each edge can do something else or nothing at all, and the shelf widget pauses everything in one click.",
   "category": "System",
   "kit": {
     "abi": 1,
-    "minAPI": "1.22.0"
+    "minAPI": "1.23.0"
   },
   "minAppVersion": "15.3.0",
   "capabilities": [
     "accessibility",
+    "expanded-surface",
     "global-shortcuts",
+    "hud",
     "screen-capture"
   ],
+  "capabilityReasons": {
+    "accessibility": "Listens for trackpad edge gestures and sends volume, brightness, and media keys.",
+    "screen-capture": "Takes a screenshot when you double-tap a trackpad corner assigned to Screenshots."
+  },
   "surfaces": [
     "shelf-widget",
-    "settings-pane"
+    "settings-pane",
+    "expanded-surface",
+    "hud"
   ],
   "icon": "Fringe.icon",
   "creator": {

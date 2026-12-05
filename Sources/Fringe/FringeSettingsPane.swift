@@ -4,7 +4,7 @@
 //
 
 import AppKit
-import DroppyKit
+@_weakLinked import DroppyKit
 import SwiftUI
 
 public struct FringeSettingsPane: View {
@@ -15,21 +15,29 @@ public struct FringeSettingsPane: View {
         self.engine = engine
     }
 
+    /// Droppy draws a droplet's permissions on its page itself from DroppyKit
+    /// 1.29 on under "What it can do". Keep this section only on older hosts.
+    private static var hostDrawsPermissions: Bool {
+        DroppyKitBuild.apiVersion >= SemanticVersion(1, 29, 0)
+    }
+
     public var body: some View {
         DropletSettingsPane {
-            permissionSection
-            gesturesSection
+            if !Self.hostDrawsPermissions {
+                permissionSection
+            }
+            gesturesAndFeedbackSection
             cornersSection
             edgesSection
             accuracySection
-            diagnosticsSection
+            diagnosticsAndResetSection
         }
         .onAppear {
             engine.refreshAccessibilityStatus()
         }
     }
 
-    // MARK: Permissions
+    // MARK: - 1. Permissions
 
     private var permissionSection: some View {
         DropletSettingsSection {
@@ -48,7 +56,7 @@ public struct FringeSettingsPane: View {
                             Button("Open Settings") {
                                 engine.openAccessibilitySettings()
                             }
-                            .controlSize(.small)
+                            .buttonStyle(.bordered)
                         }
                     }
                 }
@@ -56,11 +64,11 @@ public struct FringeSettingsPane: View {
         }
     }
 
-    // MARK: Gestures
+    // MARK: - 2. Gestures & Feedback
 
-    private var gesturesSection: some View {
+    private var gesturesAndFeedbackSection: some View {
         DropletSettingsSection {
-            settingsSectionHeader("Gestures")
+            settingsSectionHeader("Gestures and feedback")
         } content: {
             DropletSettingsCard {
                 DropletToggleRow(
@@ -69,10 +77,28 @@ public struct FringeSettingsPane: View {
                     subtitle: "Turn off to pause Fringe without removing it.",
                     isOn: $engine.settings.isEnabled
                 )
+                DropletToggleRow(
+                    title: "Put the pointer back after a slide",
+                    icon: "cursorarrow",
+                    subtitle: "When you lift your finger after an edge slide, the pointer returns to where the slide started.",
+                    isOn: $engine.settings.restoresPointerAfterSlide
+                )
+                DropletToggleRow(
+                    title: "Haptic feedback",
+                    icon: "waveform",
+                    subtitle: "A click from the trackpad at every step.",
+                    isOn: $engine.settings.hapticFeedbackEnabled
+                )
+                DropletToggleRow(
+                    title: "HUD feedback",
+                    icon: "bell",
+                    subtitle: "Show card previews for screenshots and status pills when pausing gestures.",
+                    isOn: $engine.settings.hudFeedbackEnabled
+                )
                 DropletControlRow(
                     title: "Pause shortcut",
                     icon: "command",
-                    infoTip: "Set it on Droppy's Shortcuts page."
+                    infoTip: "Set it on Droppy\u{0027}s Shortcuts page."
                 ) {
                     Button(engine.shortcutLabel) {
                         _ = engine.host?.workspace.openShortcuts()
@@ -83,7 +109,7 @@ public struct FringeSettingsPane: View {
         }
     }
 
-    // MARK: Corners
+    // MARK: - 3. Corners
 
     private var cornersSection: some View {
         DropletSettingsSection {
@@ -127,7 +153,7 @@ public struct FringeSettingsPane: View {
         }
     }
 
-    // MARK: Edges
+    // MARK: - 4. Edges
 
     private var edgesSection: some View {
         DropletSettingsSection {
@@ -162,13 +188,15 @@ public struct FringeSettingsPane: View {
         }
     }
 
-    // MARK: Accuracy
+
+
+    // MARK: - 6. Accuracy & Tuning
 
     private var accuracySection: some View {
         DropletSettingsSection {
             VStack(alignment: .leading, spacing: 2) {
                 settingsSectionHeader("Accuracy")
-                Text("Edge width sets the border margin. Start zone is the corner area that begins a gesture. Travel per step is how far you slide on the trackpad for each step.")
+                Text("Configure edge margins, start zones, step travel distance, and key guards.")
                     .font(.body)
                     .foregroundStyle(.secondary)
             }
@@ -186,6 +214,12 @@ public struct FringeSettingsPane: View {
                     .labelsHidden()
                     .pickerStyle(.menu)
                 }
+                DropletToggleRow(
+                    title: "Require Force Click to drag",
+                    icon: "hand.tap",
+                    subtitle: "Only count edge drags while pressing the trackpad down. Stops typing palms from triggering sliders.",
+                    isOn: $engine.settings.requireForceClick
+                )
                 DropletSliderRow(
                     title: "Edge width",
                     value: "\(Int((engine.settings.edgeMarginFraction * 100).rounded()))%",
@@ -207,20 +241,15 @@ public struct FringeSettingsPane: View {
                     range: FringeSettings.stepDistanceRange,
                     step: 0.01
                 )
-                DropletToggleRow(
-                    title: "Haptic feedback",
-                    subtitle: "A click from the trackpad at every step.",
-                    isOn: $engine.settings.hapticFeedbackEnabled
-                )
             }
         }
     }
 
-    // MARK: Diagnostics
+    // MARK: - 7. Diagnostics & Reset
 
-    private var diagnosticsSection: some View {
+    private var diagnosticsAndResetSection: some View {
         DropletSettingsSection {
-            settingsSectionHeader("Diagnostics")
+            settingsSectionHeader("Diagnostics and reset")
         } content: {
             DropletSettingsCard {
                 DropletControlRow(
@@ -240,7 +269,31 @@ public struct FringeSettingsPane: View {
                         .buttonStyle(.bordered)
                     }
                 }
+                DropletControlRow(
+                    title: "Reset to defaults",
+                    infoTip: "Restores standard corner actions, edge sliders, and sensitivity thresholds."
+                ) {
+                    Button("Reset…", role: .destructive) {
+                        resetToDefaults()
+                    }
+                    .buttonStyle(.bordered)
+                }
             }
+        }
+    }
+
+    private func resetToDefaults() {
+        let confirmed = DropletConfirmationDialog.present(
+            title: "Reset Fringe to defaults?",
+            message: "This will restore all corner triggers, edge gestures, modifier keys, and sensitivity thresholds to clean defaults.",
+            confirmTitle: "Reset",
+            symbol: "arrow.counterclockwise"
+        )
+        if confirmed {
+            let wasEnabled = engine.settings.isEnabled
+            var defaults = FringeSettings()
+            defaults.isEnabled = wasEnabled
+            engine.settings = defaults
         }
     }
 
