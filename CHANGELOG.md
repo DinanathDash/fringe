@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.0] - 2026-12-21
+
+- Added Command Center quick tiles (an Edge gestures toggle tile with compact notch support and detail popover, plus a Trackpad visualizer action tile).
+- Added Thunderstorm launcher commands, `/fringe` slash scope, edge/corner search with live inspector preview, and Cmd+K actions.
+- Replaced Settings menu pickers with Droppy's native Liquid Menu picker rows, removed bordered button overrides and deprecated row icons, switched Reset confirmation to non-modal async confirmation, and added Settings Search anchors.
+- Wrapped the Trackpad visualizer expanded surface with `ExpandedSurfaceBox` and notch/camera-island cutout wrapping, aligned start-zone overlays with live gesture tracking, added Accessibility/paused canvas states, and prevented stale visualizer/export state during deactivation or concurrent log exports.
+- Updated shelf widget header control sizing to `context.headerWashControlSize`, added a right-click context menu for pause/resume, visualizer, and settings, and aligned UI copy to sentence case.
+- Added `Only when hovering the notch` under Accuracy in Settings (off by default) to start edge drags and corner double-taps only when the pointer is over the notch.
+- Added full localization (`Localizable.xcstrings`) across all 28 languages supported by Droppy.
+
 ## [1.0.14] - 2026-11-29
 
 - Paused gesture listening when a Mac user account is switched to the background or when displays sleep, preventing inactive user sessions from receiving trackpad input.

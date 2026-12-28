@@ -27,8 +27,6 @@ public struct FringeWidgetView: View {
 
     private var isEnabled: Bool { engine.settings.isEnabled }
     private var isPermissionNeeded: Bool { isEnabled && !engine.isAccessibilityGranted }
-    private var isTight: Bool { context.layout.density == .tight }
-    private var headerControlSize: CGFloat { isTight ? DroppyWashSize.row : DroppyWashSize.wrapped }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: DroppySpacing.sm) {
@@ -50,7 +48,7 @@ public struct FringeWidgetView: View {
                         pauseButton
                     }
                 }
-                .frame(height: headerControlSize)
+                .frame(height: context.headerWashControlSize)
             }
 
             if context.isPaired {
@@ -70,6 +68,47 @@ public struct FringeWidgetView: View {
         .padding(context.contentInsets)
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .allowsHitTesting(!context.isShelfTransitioning)
+        .dropletContextMenu(String(dropletLocalized: "Fringe")) {
+            widgetMenuItems()
+        }
+    }
+
+    private func widgetMenuItems() -> [DropletLiquidMenuItem] {
+        let primaryItem: DropletLiquidMenuItem
+        if isPermissionNeeded {
+            primaryItem = DropletLiquidMenuItem(
+                title: String(dropletLocalized: "Open Accessibility settings"),
+                systemImage: "exclamationmark.triangle.fill"
+            ) {
+                engine.openAccessibilitySettings()
+            }
+        } else {
+            primaryItem = DropletLiquidMenuItem(
+                title: isEnabled
+                    ? String(dropletLocalized: "Pause edge gestures")
+                    : String(dropletLocalized: "Resume edge gestures"),
+                systemImage: isEnabled ? "pause.fill" : "play.fill"
+            ) {
+                toggle()
+            }
+        }
+
+        return [
+            primaryItem,
+            DropletLiquidMenuItem(
+                title: String(dropletLocalized: "Open trackpad visualizer"),
+                systemImage: "macbook.and.ipad"
+            ) {
+                onOpenVisualizer()
+            },
+            DropletLiquidMenuItem(
+                title: String(dropletLocalized: "Settings…"),
+                systemImage: "gearshape",
+                beginsGroup: true
+            ) {
+                _ = engine.host?.workspace.openSettings()
+            }
+        ]
     }
 
     // MARK: - Header
@@ -80,22 +119,22 @@ public struct FringeWidgetView: View {
         let ink: Color
         if isPermissionNeeded {
             symbol = "exclamationmark.triangle.fill"
-            label = "Needs access"
+            label = String(dropletLocalized: "Needs access")
             ink = .orange
         } else if isEnabled {
             symbol = "slider.vertical.3"
-            label = "Active"
+            label = String(dropletLocalized: "Active")
             ink = AdaptiveColors.notchSurfaceSecondaryText
         } else {
             symbol = "pause.circle.fill"
-            label = "Paused"
+            label = String(dropletLocalized: "Paused")
             ink = AdaptiveColors.notchSurfaceTertiaryText
         }
         return HStack(spacing: DroppySpacing.xsm) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
                 .accessibilityHidden(true)
-            Text(label)
+            Text(verbatim: label)
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -111,13 +150,13 @@ public struct FringeWidgetView: View {
         }
         .buttonStyle(
             DroppyWashCircleButtonStyle(
-                diameter: headerControlSize,
+                diameter: context.headerWashControlSize,
                 tone: .neutral,
                 usesAdaptiveForegrounds: context.usesAdaptiveForegrounds
             )
         )
-        .help("Open Live Trackpad Visualizer")
-        .accessibilityLabel("Open Live Trackpad Visualizer")
+        .help(String(dropletLocalized: "Open live trackpad visualizer"))
+        .accessibilityLabel(String(dropletLocalized: "Open live trackpad visualizer"))
     }
 
     private var pauseButton: some View {
@@ -132,13 +171,21 @@ public struct FringeWidgetView: View {
         }
         .buttonStyle(
             DroppyWashCircleButtonStyle(
-                diameter: headerControlSize,
+                diameter: context.headerWashControlSize,
                 tone: isPermissionNeeded ? .accent(.orange) : (isEnabled ? .accent(.green) : .neutral),
                 usesAdaptiveForegrounds: context.usesAdaptiveForegrounds
             )
         )
-        .help(isPermissionNeeded ? "Open Accessibility Settings" : (isEnabled ? "Pause Fringe gestures" : "Resume Fringe gestures"))
-        .accessibilityLabel(isPermissionNeeded ? "Fringe needs Accessibility permission" : (isEnabled ? "Pause Fringe gestures" : "Resume Fringe gestures"))
+        .help(
+            isPermissionNeeded
+                ? String(dropletLocalized: "Open Accessibility settings")
+                : (isEnabled ? String(dropletLocalized: "Pause Fringe gestures") : String(dropletLocalized: "Resume Fringe gestures"))
+        )
+        .accessibilityLabel(
+            isPermissionNeeded
+                ? String(dropletLocalized: "Fringe needs Accessibility permission")
+                : (isEnabled ? String(dropletLocalized: "Pause Fringe gestures") : String(dropletLocalized: "Resume Fringe gestures"))
+        )
     }
 
     // MARK: - 3x3 Words Map (Solo / Wide)
@@ -221,9 +268,8 @@ public struct FringeWidgetView: View {
         case corner(FringeCorner)
     }
 
-    private var allZones: [PairedZone] {
+    private static let allZones: [PairedZone] =
         FringeEdge.allCases.map { PairedZone.edge($0) } + FringeCorner.allCases.map { PairedZone.corner($0) }
-    }
 
     private func isOff(_ zone: PairedZone) -> Bool {
         switch zone {
@@ -238,8 +284,8 @@ public struct FringeWidgetView: View {
     /// off share one last row. Every line is whole: the composition steps
     /// down until it fits rather than cutting a word.
     private var pairedList: some View {
-        let assigned = allZones.filter { !isOff($0) }
-        let off = allZones.filter { isOff($0) }
+        let assigned = Self.allZones.filter { !isOff($0) }
+        let off = Self.allZones.filter { isOff($0) }
         return ViewThatFits(in: .vertical) {
             pairedRows(assigned, off: off)
             pairedRows(assigned, off: [])
@@ -264,11 +310,11 @@ public struct FringeWidgetView: View {
     private var pairedStatusLine: some View {
         Group {
             if isPermissionNeeded {
-                Text("Needs permission")
+                DropletText("Needs permission")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color.orange)
             } else {
-                Text("Paused")
+                DropletText("Paused")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(AdaptiveColors.notchSurfaceTertiaryText)
             }
@@ -281,14 +327,14 @@ public struct FringeWidgetView: View {
     /// then "Left", then the zone's symbol, then both symbols alone.
     private func pairedRow(_ zone: PairedZone) -> some View {
         ViewThatFits(in: .horizontal) {
-            pairedRowLayout(zone, showsActionLabel: true) { Text(zoneLabel(zone)) }
-            pairedRowLayout(zone, showsActionLabel: true) { Text(zoneShortLabel(zone)) }
+            pairedRowLayout(zone, showsActionLabel: true) { Text(verbatim: zoneLabel(zone)) }
+            pairedRowLayout(zone, showsActionLabel: true) { Text(verbatim: zoneShortLabel(zone)) }
             pairedRowLayout(zone, showsActionLabel: true) { Image(systemName: zoneSymbol(zone)) }
             pairedRowLayout(zone, showsActionLabel: false) { Image(systemName: zoneSymbol(zone)) }
         }
         .help(zoneHelp(zone))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(zoneLabel(zone)): \(actionLabel(zone))")
+        .accessibilityLabel(String(format: String(dropletLocalized: "%1$@: %2$@"), zoneLabel(zone), actionLabel(zone)))
     }
 
     private func pairedRowLayout<Label: View>(
@@ -308,7 +354,7 @@ public struct FringeWidgetView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(isActive(zone) ? Color.accentColor : AdaptiveColors.notchSurfaceSecondaryText)
                 if showsActionLabel {
-                    Text(actionShortLabel(zone))
+                    Text(verbatim: actionShortLabel(zone))
                         .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(AdaptiveColors.notchSurfacePrimaryText)
                         .lineLimit(1)
@@ -320,12 +366,13 @@ public struct FringeWidgetView: View {
 
     /// The zones that do nothing, named together with one "Off".
     private func pairedOffRow(_ off: [PairedZone], allOff: Bool) -> some View {
-        ViewThatFits(in: .horizontal) {
-            pairedOffLayout(Text(offZonesLabel(off)))
-            pairedOffLayout(Text(allOff ? "All zones" : "Others"))
+        let offNames = offZonesLabel(off)
+        return ViewThatFits(in: .horizontal) {
+            pairedOffLayout(Text(verbatim: offNames))
+            pairedOffLayout(Text(verbatim: allOff ? String(dropletLocalized: "All zones") : String(dropletLocalized: "Others")))
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(offZonesLabel(off)): Off")
+        .accessibilityLabel(String(format: String(dropletLocalized: "%1$@: %2$@"), offNames, String(dropletLocalized: "Off")))
     }
 
     private func pairedOffLayout(_ label: Text) -> some View {
@@ -336,7 +383,7 @@ public struct FringeWidgetView: View {
                 .lineLimit(1)
                 .fixedSize()
             Spacer(minLength: DroppySpacing.sm)
-            Text("Off")
+            DropletText("Off")
                 .font(.system(size: 13, weight: .regular))
                 .foregroundStyle(AdaptiveColors.notchSurfaceTertiaryText)
                 .lineLimit(1)
@@ -366,7 +413,7 @@ public struct FringeWidgetView: View {
                             }
                             .help(zoneHelp(zone))
                             .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("\(zoneLabel(zone)): \(actionLabel(zone))")
+                            .accessibilityLabel(String(format: String(dropletLocalized: "%1$@: %2$@"), zoneLabel(zone), actionLabel(zone)))
                         }
                     }
                 }
@@ -385,7 +432,7 @@ public struct FringeWidgetView: View {
 
     private func zoneShortLabel(_ zone: PairedZone) -> String {
         switch zone {
-        case .edge(let edge): return edge.rawValue
+        case .edge(let edge): return edge.shortLabel
         case .corner(let corner): return corner.shortLabel
         }
     }
@@ -430,27 +477,26 @@ public struct FringeWidgetView: View {
         }
     }
 
-    /// "Bottom, corners", "Edges and corners", "Top, top-left".
     private func offZonesLabel(_ off: [PairedZone]) -> String {
         let offEdges = FringeEdge.allCases.filter { off.contains(.edge($0)) }
         let offCorners = FringeCorner.allCases.filter { off.contains(.corner($0)) }
         let allEdges = offEdges.count == FringeEdge.allCases.count
         let allCorners = offCorners.count == FringeCorner.allCases.count
-        if allEdges && allCorners { return "Edges and corners" }
+        if allEdges && allCorners {
+            return String(dropletLocalized: "Edges and corners")
+        }
         var names: [String] = []
         if allEdges {
-            names.append("edges")
+            names.append(String(dropletLocalized: "All edges"))
         } else {
-            names += offEdges.map { $0.rawValue.lowercased() }
+            names += offEdges.map { $0.shortLabel }
         }
         if allCorners {
-            names.append("corners")
+            names.append(String(dropletLocalized: "All corners"))
         } else {
-            names += offCorners.map { $0.shortLabel.lowercased() }
+            names += offCorners.map { $0.shortLabel }
         }
-        guard let first = names.first else { return "" }
-        names[0] = first.prefix(1).uppercased() + first.dropFirst()
-        return names.joined(separator: ", ")
+        return ListFormatter.localizedString(byJoining: names)
     }
 
     // MARK: - Center Status
@@ -458,12 +504,12 @@ public struct FringeWidgetView: View {
     private var centerStatus: some View {
         Group {
             if isPermissionNeeded {
-                Text("Needs permission")
+                DropletText("Needs permission")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color.orange)
                     .lineLimit(1)
             } else if !isEnabled {
-                Text("Paused")
+                DropletText("Paused")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(AdaptiveColors.notchSurfaceTertiaryText)
                     .lineLimit(1)
@@ -479,7 +525,7 @@ public struct FringeWidgetView: View {
         let action = engine.settings.action(for: corner)
         return Group {
             if action == .none {
-                Text("Off")
+                DropletText("Off")
                     .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(AdaptiveColors.notchSurfaceTertiaryText)
             } else {
@@ -488,7 +534,7 @@ public struct FringeWidgetView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(AdaptiveColors.notchSurfaceSecondaryText)
                         .accessibilityHidden(true)
-                    Text(action.shortLabel)
+                    Text(verbatim: action.shortLabel)
                         .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(AdaptiveColors.notchSurfacePrimaryText)
                         .lineLimit(1)
@@ -503,7 +549,7 @@ public struct FringeWidgetView: View {
         let isActive = engine.state.activeEdge == edge
         return Group {
             if action == .none {
-                Text("Off")
+                DropletText("Off")
                     .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(AdaptiveColors.notchSurfaceTertiaryText)
             } else {
@@ -512,7 +558,7 @@ public struct FringeWidgetView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(isActive ? Color.accentColor : AdaptiveColors.notchSurfaceSecondaryText)
                         .accessibilityHidden(true)
-                    Text(action.shortLabel)
+                    Text(verbatim: action.shortLabel)
                         .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(AdaptiveColors.notchSurfacePrimaryText)
                         .lineLimit(1)
@@ -528,7 +574,7 @@ public struct FringeWidgetView: View {
         let action = engine.settings.action(for: corner)
         return Group {
             if action == .none {
-                Text("Off")
+                DropletText("Off")
                     .font(.system(size: 11, weight: .regular))
                     .foregroundStyle(AdaptiveColors.notchSurfaceTertiaryText)
             } else {
@@ -546,7 +592,7 @@ public struct FringeWidgetView: View {
         let isActive = engine.state.activeEdge == edge
         return Group {
             if action == .none {
-                Text("Off")
+                DropletText("Off")
                     .font(.system(size: 11, weight: .regular))
                     .foregroundStyle(AdaptiveColors.notchSurfaceTertiaryText)
             } else {
@@ -565,13 +611,13 @@ public struct FringeWidgetView: View {
         let action = engine.settings.action(for: corner)
         switch action {
         case .none:
-            return "\(corner.label): Off"
+            return String(format: String(dropletLocalized: "%1$@: Off"), corner.label)
         case .mute:
-            return "\(corner.label): double-tap to mute"
+            return String(format: String(dropletLocalized: "%1$@: double-tap to mute"), corner.label)
         case .screenshot:
-            return "\(corner.label): double-tap for screenshots"
+            return String(format: String(dropletLocalized: "%1$@: double-tap for screenshots"), corner.label)
         case .playPause:
-            return "\(corner.label): double-tap for play/pause"
+            return String(format: String(dropletLocalized: "%1$@: double-tap for play/pause"), corner.label)
         }
     }
 
@@ -579,15 +625,15 @@ public struct FringeWidgetView: View {
         let action = engine.settings.action(for: edge)
         switch action {
         case .none:
-            return "\(edge.label): Off"
+            return String(format: String(dropletLocalized: "%1$@: Off"), edge.label)
         case .volume:
-            return "\(edge.label): slide \(edge.directionLabel.lowercased()) for volume"
+            return String(format: String(dropletLocalized: "%1$@: slide %2$@ for volume"), edge.label, edge.directionLabel)
         case .brightness:
-            return "\(edge.label): slide \(edge.directionLabel.lowercased()) for display brightness"
+            return String(format: String(dropletLocalized: "%1$@: slide %2$@ for display brightness"), edge.label, edge.directionLabel)
         case .keyboardBrightness:
-            return "\(edge.label): slide \(edge.directionLabel.lowercased()) for keyboard backlight"
+            return String(format: String(dropletLocalized: "%1$@: slide %2$@ for keyboard backlight"), edge.label, edge.directionLabel)
         case .media:
-            return "\(edge.label): slide \(edge.directionLabel.lowercased()) to skip tracks"
+            return String(format: String(dropletLocalized: "%1$@: slide %2$@ to skip tracks"), edge.label, edge.directionLabel)
         }
     }
 }

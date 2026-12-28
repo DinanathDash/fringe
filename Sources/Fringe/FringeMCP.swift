@@ -49,8 +49,8 @@ extension FringeDroplet: MCPToolProviding {
             DropletMCPTool(
                 name: "configure_tuning",
                 title: "Configure sensitivity tuning",
-                summary: "Tunes gesture sensitivity thresholds. Takes optional startZonePercent (15 to 50), edgeMarginPercent (2 to 8), stepDistancePercent (2 to 8), modifierGuard ('none', 'fn', 'option', 'control', 'command'), and requireForceClick (boolean).",
-                inputSchemaJSON: #"{"type":"object","properties":{"startZonePercent":{"type":"number","description":"Corner start zone size (15 to 50)"},"edgeMarginPercent":{"type":"number","description":"Border edge margin width (2 to 8)"},"stepDistancePercent":{"type":"number","description":"Travel per step (2 to 8)"},"modifierGuard":{"type":"string","enum":["none","fn","option","control","command"],"description":"Key that must be held for gestures to count"},"requireForceClick":{"type":"boolean","description":"True to require pressing down on trackpad while sliding"}}}"#
+                summary: "Tunes gesture sensitivity thresholds. Takes optional startZonePercent (15 to 50), edgeMarginPercent (2 to 8), stepDistancePercent (2 to 8), modifierGuard ('none', 'fn', 'option', 'control', 'command'), requireForceClick (boolean), and requireNotchHover (boolean).",
+                inputSchemaJSON: #"{"type":"object","properties":{"startZonePercent":{"type":"number","description":"Corner start zone size (15 to 50)"},"edgeMarginPercent":{"type":"number","description":"Border edge margin width (2 to 8)"},"stepDistancePercent":{"type":"number","description":"Travel per step (2 to 8)"},"modifierGuard":{"type":"string","enum":["none","fn","option","control","command"],"description":"Key that must be held for gestures to count"},"requireForceClick":{"type":"boolean","description":"True to require pressing down on trackpad while sliding"},"requireNotchHover":{"type":"boolean","description":"True to only start gestures when the pointer is hovering over the notch"}}}"#
             ),
             DropletMCPTool(
                 name: "reset_to_defaults",
@@ -115,6 +115,7 @@ extension FringeDroplet: MCPToolProviding {
                 let stepDistancePercent: Double?
                 let modifierGuard: String?
                 let requireForceClick: Bool?
+                let requireNotchHover: Bool?
             }
             let args = try JSONDecoder().decode(Args.self, from: data)
             if let start = args.startZonePercent {
@@ -146,6 +147,9 @@ extension FringeDroplet: MCPToolProviding {
             }
             if let forceClick = args.requireForceClick {
                 engine.settings.requireForceClick = forceClick
+            }
+            if let notchHover = args.requireNotchHover {
+                engine.settings.requireNotchHover = notchHover
             }
             return try encodeStatus()
 
@@ -185,7 +189,8 @@ extension FringeDroplet: MCPToolProviding {
                 "edgeMarginPercent": Int((engine.settings.edgeMarginFraction * 100).rounded()),
                 "stepDistancePercent": Int((engine.settings.stepDistance * 100).rounded()),
                 "modifierGuard": engine.settings.modifierGuard.rawValue,
-                "requireForceClick": engine.settings.requireForceClick
+                "requireForceClick": engine.settings.requireForceClick,
+                "requireNotchHover": engine.settings.requireNotchHover
             ],
             "feedback": [
                 "hapticFeedbackEnabled": engine.settings.hapticFeedbackEnabled,

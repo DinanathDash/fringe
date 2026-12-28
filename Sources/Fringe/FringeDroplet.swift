@@ -39,7 +39,7 @@ public final class FringeDroplet: NSObject, ObservableObject, Droplet {
 
         host.shortcuts.register(
             id: Self.toggleShortcutID,
-            title: "Pause or resume Fringe gestures",
+            title: String(dropletLocalized: "Pause or resume Fringe gestures"),
             defaultShortcut: nil
         ) { [weak self] in
             self?.toggleEnabled()
@@ -50,9 +50,10 @@ public final class FringeDroplet: NSObject, ObservableObject, Droplet {
 
     public func deactivate() {
         FringeLog.info("Fringe deactivating")
+        dismissVisualizer()
         host?.shortcuts.unregister(id: Self.toggleShortcutID)
         engine.stop()
-        FringeRotatingFileLogSink.shared.flush()
+        FringeRotatingFileLogSink.shared.close()
         host = nil
     }
 
@@ -89,7 +90,7 @@ extension FringeDroplet: ShelfWidgetProviding {
         [
             ShelfWidgetDescriptor(
                 id: Self.widgetID,
-                title: "Fringe",
+                title: String(dropletLocalized: "Fringe"),
                 systemImage: "slider.vertical.3",
                 layoutTraits: ShelfWidgetLayoutTraits(
                     preferredSoloWidth: 415,
@@ -118,6 +119,26 @@ extension FringeDroplet: SettingsPaneProviding {
     public func makeSettingsPane(context: SettingsPaneContext) -> AnyView {
         AnyView(FringeSettingsPane(engine: engine))
     }
+
+    public var settingsSearchEntries: [SettingsSearchEntry] {
+        [
+            SettingsSearchEntry(title: String(dropletLocalized: "Edge gestures"), keywords: ["enable", "pause", "trackpad"], anchorID: "fringe.edgeGestures"),
+            SettingsSearchEntry(title: String(dropletLocalized: "Put the pointer back after a slide"), keywords: ["cursor", "pointer", "restore"], anchorID: "fringe.restorePointer"),
+            SettingsSearchEntry(title: String(dropletLocalized: "Haptic feedback"), keywords: ["click", "force touch", "vibration"], anchorID: "fringe.haptics"),
+            SettingsSearchEntry(title: String(dropletLocalized: "HUD feedback"), keywords: ["screenshot", "pill", "notification"], anchorID: "fringe.hudFeedback"),
+            SettingsSearchEntry(title: String(dropletLocalized: "Pause shortcut"), keywords: ["keyboard", "shortcut", "toggle"], anchorID: "fringe.pauseShortcut"),
+            SettingsSearchEntry(title: String(dropletLocalized: "Corners"), keywords: ["double tap", "mute", "screenshot", "play", "pause"], anchorID: "fringe.corners"),
+            SettingsSearchEntry(title: String(dropletLocalized: "Edges"), keywords: ["volume", "brightness", "backlight", "skip", "track", "slide"], anchorID: "fringe.edges"),
+            SettingsSearchEntry(title: String(dropletLocalized: "Hold a key to drag"), keywords: ["modifier", "fn", "option", "control", "command"], anchorID: "fringe.modifierGuard"),
+            SettingsSearchEntry(title: String(dropletLocalized: "Require Force Click to drag"), keywords: ["palm", "pressure", "force click"], anchorID: "fringe.forceClick"),
+            SettingsSearchEntry(title: String(dropletLocalized: "Only when hovering the notch"), keywords: ["notch", "hover", "pointer", "cursor", "accidental", "taps"], anchorID: "fringe.notchHover"),
+            SettingsSearchEntry(title: String(dropletLocalized: "Edge width"), keywords: ["margin", "width", "zone"], anchorID: "fringe.edgeWidth"),
+            SettingsSearchEntry(title: String(dropletLocalized: "Start zone"), keywords: ["corner", "start", "threshold"], anchorID: "fringe.startZone"),
+            SettingsSearchEntry(title: String(dropletLocalized: "Travel per step"), keywords: ["sensitivity", "distance", "step"], anchorID: "fringe.stepDistance"),
+            SettingsSearchEntry(title: String(dropletLocalized: "Logs"), keywords: ["diagnostics", "export", "finder"], anchorID: "fringe.logs"),
+            SettingsSearchEntry(title: String(dropletLocalized: "Reset to defaults"), keywords: ["restore", "reset", "defaults"], anchorID: "fringe.reset")
+        ]
+    }
 }
 
 // MARK: - HUD
@@ -133,9 +154,10 @@ extension FringeDroplet: ExpandedSurfaceHosting, ExpandedSurfaceProviding {
         [
             ExpandedSurfaceDescriptor(
                 id: Self.visualizerSurfaceID,
-                title: "Trackpad Visualizer",
+                title: String(dropletLocalized: "Trackpad visualizer"),
                 systemImage: "macbook.and.ipad",
-                suppresses: [.shelfWidgets, .autoCollapse]
+                suppresses: [.shelfWidgets, .autoCollapse],
+                header: ShelfWidgetHeaderTraits(height: 34, besideExtent: 170)
             )
         ]
     }

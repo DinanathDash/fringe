@@ -10,22 +10,14 @@ import SwiftUI
 public struct FringeSettingsPane: View {
     @ObservedObject var engine: FringeEngine
     @State private var isExporting = false
+    @State private var exportTask: Task<Void, Never>?
 
     public init(engine: FringeEngine) {
         self.engine = engine
     }
 
-    /// Droppy draws a droplet's permissions on its page itself from DroppyKit
-    /// 1.29 on under "What it can do". Keep this section only on older hosts.
-    private static var hostDrawsPermissions: Bool {
-        DroppyKitBuild.apiVersion >= SemanticVersion(1, 29, 0)
-    }
-
     public var body: some View {
         DropletSettingsPane {
-            if !Self.hostDrawsPermissions {
-                permissionSection
-            }
             gesturesAndFeedbackSection
             cornersSection
             edgesSection
@@ -35,261 +27,279 @@ public struct FringeSettingsPane: View {
         .onAppear {
             engine.refreshAccessibilityStatus()
         }
-    }
-
-    // MARK: - 1. Permissions
-
-    private var permissionSection: some View {
-        DropletSettingsSection {
-            settingsSectionHeader("Permissions")
-        } content: {
-            DropletSettingsCard {
-                DropletControlRow(
-                    title: "Accessibility",
-                    infoTip: "Fringe requires Accessibility permission to listen for trackpad edge gestures and post media keys. Gestures start automatically once granted."
-                ) {
-                    HStack(spacing: DroppySpacing.sm) {
-                        Text(engine.isAccessibilityGranted ? "Granted" : "Required")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(engine.isAccessibilityGranted ? .green : .red)
-                        if !engine.isAccessibilityGranted {
-                            Button("Open Settings") {
-                                engine.openAccessibilitySettings()
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                }
-            }
+        .onDisappear {
+            exportTask?.cancel()
+            exportTask = nil
         }
     }
 
-    // MARK: - 2. Gestures & Feedback
+    // MARK: - 1. Gestures & Feedback
 
     private var gesturesAndFeedbackSection: some View {
         DropletSettingsSection {
-            settingsSectionHeader("Gestures and feedback")
+            settingsSectionHeader(LocalizedStringKey(String(dropletLocalized: "Gestures and feedback")))
         } content: {
             DropletSettingsCard {
                 DropletToggleRow(
-                    title: "Edge gestures",
-                    icon: "hand.draw",
-                    subtitle: "Turn off to pause Fringe without removing it.",
+                    title: String(dropletLocalized: "Edge gestures"),
+                    subtitle: String(dropletLocalized: "Turn off to pause Fringe without removing it."),
                     isOn: $engine.settings.isEnabled
                 )
+                .dropletSettingsSearchAnchor("fringe.edgeGestures")
+
                 DropletToggleRow(
-                    title: "Put the pointer back after a slide",
-                    icon: "cursorarrow",
-                    subtitle: "When you lift your finger after an edge slide, the pointer returns to where the slide started.",
+                    title: String(dropletLocalized: "Put the pointer back after a slide"),
+                    subtitle: String(dropletLocalized: "When you lift your finger after an edge slide, the pointer returns to where the slide started."),
                     isOn: $engine.settings.restoresPointerAfterSlide
                 )
+                .dropletSettingsSearchAnchor("fringe.restorePointer")
+
                 DropletToggleRow(
-                    title: "Haptic feedback",
-                    icon: "waveform",
-                    subtitle: "A click from the trackpad at every step.",
+                    title: String(dropletLocalized: "Haptic feedback"),
+                    subtitle: String(dropletLocalized: "A click from the trackpad at every step."),
                     isOn: $engine.settings.hapticFeedbackEnabled
                 )
+                .dropletSettingsSearchAnchor("fringe.haptics")
+
                 DropletToggleRow(
-                    title: "HUD feedback",
-                    icon: "bell",
-                    subtitle: "Show card previews for screenshots and status pills when pausing gestures.",
+                    title: String(dropletLocalized: "HUD feedback"),
+                    subtitle: String(dropletLocalized: "Show card previews for screenshots and status pills when pausing gestures."),
                     isOn: $engine.settings.hudFeedbackEnabled
                 )
+                .dropletSettingsSearchAnchor("fringe.hudFeedback")
+
                 DropletControlRow(
-                    title: "Pause shortcut",
-                    icon: "command",
-                    infoTip: "Set it on Droppy\u{0027}s Shortcuts page."
+                    title: String(dropletLocalized: "Pause shortcut"),
+                    infoTip: String(dropletLocalized: "Set it on Droppy's Shortcuts page.")
                 ) {
                     Button(engine.shortcutLabel) {
                         _ = engine.host?.workspace.openShortcuts()
                     }
-                    .buttonStyle(.bordered)
                 }
+                .dropletSettingsSearchAnchor("fringe.pauseShortcut")
             }
         }
     }
 
-    // MARK: - 3. Corners
+    // MARK: - 2. Corners
 
     private var cornersSection: some View {
         DropletSettingsSection {
             VStack(alignment: .leading, spacing: 2) {
-                settingsSectionHeader("Corners")
-                Text("Double-tap any corner to trigger an action (Mute, Screenshots, Play / Pause).")
+                settingsSectionHeader(LocalizedStringKey(String(dropletLocalized: "Corners")))
+                DropletText("Double-tap any corner to trigger an action (Mute, Screenshots, Play / Pause).")
                     .font(.body)
                     .foregroundStyle(.secondary)
             }
         } content: {
             DropletSettingsCard {
-                cornerRow(.topLeft, binding: Binding(
-                    get: { engine.settings.topLeftCornerAction },
-                    set: { engine.settings.topLeftCornerAction = $0 }
-                ))
-                cornerRow(.topRight, binding: Binding(
-                    get: { engine.settings.topRightCornerAction },
-                    set: { engine.settings.topRightCornerAction = $0 }
-                ))
-                cornerRow(.bottomLeft, binding: Binding(
-                    get: { engine.settings.bottomLeftCornerAction },
-                    set: { engine.settings.bottomLeftCornerAction = $0 }
-                ))
-                cornerRow(.bottomRight, binding: Binding(
-                    get: { engine.settings.bottomRightCornerAction },
-                    set: { engine.settings.bottomRightCornerAction = $0 }
-                ))
+                cornerRow(.topLeft, groupPosition: .top)
+                cornerRow(.topRight, groupPosition: .middle)
+                cornerRow(.bottomLeft, groupPosition: .middle)
+                cornerRow(.bottomRight, groupPosition: .bottom)
             }
         }
+        .dropletSettingsSearchAnchor("fringe.corners")
     }
 
-    private func cornerRow(_ corner: FringeCorner, binding: Binding<FringeCornerAction>) -> some View {
-        DropletControlRow(title: corner.label, icon: corner.systemImage, infoTip: "Double-tap this corner to trigger the action.") {
-            Picker(corner.label, selection: binding) {
-                ForEach(FringeCornerAction.allCases) { action in
-                    Label(action.label, systemImage: action.systemImage).tag(action)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
+    private func cornerRow(_ corner: FringeCorner, groupPosition: SettingsGroupPosition) -> some View {
+        settingsUnifiedPickerRow(
+            title: corner.label,
+            subtitle: String(dropletLocalized: "Double-tap this corner to trigger the action."),
+            options: FringeCornerAction.allCases,
+            groupPosition: groupPosition,
+            isSelected: { engine.settings.action(for: corner) == $0 },
+            action: { engine.settings.setAction($0, for: corner) }
+        ) { action, isSelected, isEnabled in
+            settingsUnifiedSegmentLabel(
+                icon: action.systemImage,
+                title: action.label,
+                isSelected: isSelected,
+                isEnabled: isEnabled
+            )
         }
+        .dropletSettingsSearchAnchor("fringe.corner.\(corner.id)")
     }
 
-    // MARK: - 4. Edges
+    // MARK: - 3. Edges
 
     private var edgesSection: some View {
         DropletSettingsSection {
             VStack(alignment: .leading, spacing: 2) {
-                settingsSectionHeader("Edges")
-                Text("Slide along an edge to adjust volume, brightness, backlight, or skip tracks.")
+                settingsSectionHeader(LocalizedStringKey(String(dropletLocalized: "Edges")))
+                DropletText("Slide along an edge to adjust volume, brightness, backlight, or skip tracks.")
                     .font(.body)
                     .foregroundStyle(.secondary)
             }
         } content: {
             DropletSettingsCard {
-                edgeRow(.left, infoTip: "Start in the bottom left corner and slide up, or the top left corner and slide down.")
-                edgeRow(.right, infoTip: "Start in the bottom right corner and slide up, or the top right corner and slide down.")
-                edgeRow(.top, infoTip: "Start in the top left corner and slide right, or just left of the top right corner and slide left.")
-                edgeRow(.bottom, infoTip: "Start in the bottom left corner and slide right, or the bottom right corner and slide left.")
+                edgeRow(
+                    .left,
+                    subtitle: String(dropletLocalized: "Start in the bottom-left corner and slide up, or the top-left corner and slide down."),
+                    groupPosition: .top
+                )
+                edgeRow(
+                    .right,
+                    subtitle: String(dropletLocalized: "Start in the bottom-right corner and slide up, or the top-right corner and slide down."),
+                    groupPosition: .middle
+                )
+                edgeRow(
+                    .top,
+                    subtitle: String(dropletLocalized: "Start in the top-left corner and slide right, or just left of the top-right corner and slide left."),
+                    groupPosition: .middle
+                )
+                edgeRow(
+                    .bottom,
+                    subtitle: String(dropletLocalized: "Start in the bottom-left corner and slide right, or the bottom-right corner and slide left."),
+                    groupPosition: .bottom
+                )
             }
         }
+        .dropletSettingsSearchAnchor("fringe.edges")
     }
 
-    private func edgeRow(_ edge: FringeEdge, infoTip: String) -> some View {
-        DropletControlRow(title: edge.label, icon: edge.systemImage, infoTip: infoTip) {
-            Picker(edge.label, selection: Binding(
-                get: { engine.settings.action(for: edge) },
-                set: { engine.settings.setAction($0, for: edge) }
-            )) {
-                ForEach(FringeAction.allCases) { action in
-                    Label(action.label, systemImage: action.systemImage).tag(action)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
+    private func edgeRow(_ edge: FringeEdge, subtitle: String, groupPosition: SettingsGroupPosition) -> some View {
+        settingsUnifiedPickerRow(
+            title: edge.label,
+            subtitle: subtitle,
+            options: FringeAction.allCases,
+            groupPosition: groupPosition,
+            isSelected: { engine.settings.action(for: edge) == $0 },
+            action: { engine.settings.setAction($0, for: edge) }
+        ) { action, isSelected, isEnabled in
+            settingsUnifiedSegmentLabel(
+                icon: action.systemImage,
+                title: action.label,
+                isSelected: isSelected,
+                isEnabled: isEnabled
+            )
         }
+        .dropletSettingsSearchAnchor("fringe.edge.\(edge.id)")
     }
 
-
-
-    // MARK: - 6. Accuracy & Tuning
+    // MARK: - 4. Accuracy & Tuning
 
     private var accuracySection: some View {
         DropletSettingsSection {
             VStack(alignment: .leading, spacing: 2) {
-                settingsSectionHeader("Accuracy")
-                Text("Configure edge margins, start zones, step travel distance, and key guards.")
+                settingsSectionHeader(LocalizedStringKey(String(dropletLocalized: "Accuracy")))
+                DropletText("Configure edge margins, start zones, step travel distance, and key guards.")
                     .font(.body)
                     .foregroundStyle(.secondary)
             }
         } content: {
             DropletSettingsCard {
-                DropletControlRow(
-                    title: "Hold a key to drag",
-                    infoTip: "Edge drags only count while this key is held."
-                ) {
-                    Picker("Hold a key to drag", selection: $engine.settings.modifierGuard) {
-                        ForEach(ModifierGuard.allCases) { key in
-                            Text(key.label).tag(key)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
+                settingsUnifiedPickerRow(
+                    title: String(dropletLocalized: "Hold a key to drag"),
+                    subtitle: String(dropletLocalized: "Edge drags only count while this key is held."),
+                    options: ModifierGuard.allCases,
+                    groupPosition: .top,
+                    isSelected: { engine.settings.modifierGuard == $0 },
+                    action: { engine.settings.modifierGuard = $0 }
+                ) { key, isSelected, isEnabled in
+                    settingsUnifiedSegmentLabel(
+                        icon: key.systemImage,
+                        title: key.label,
+                        isSelected: isSelected,
+                        isEnabled: isEnabled
+                    )
                 }
+                .dropletSettingsSearchAnchor("fringe.modifierGuard")
+
                 DropletToggleRow(
-                    title: "Require Force Click to drag",
-                    icon: "hand.tap",
-                    subtitle: "Only count edge drags while pressing the trackpad down. Stops typing palms from triggering sliders.",
+                    title: String(dropletLocalized: "Require Force Click to drag"),
+                    subtitle: String(dropletLocalized: "Only count edge drags while pressing the trackpad down. Stops typing palms from triggering sliders."),
                     isOn: $engine.settings.requireForceClick
                 )
+                .dropletSettingsSearchAnchor("fringe.forceClick")
+
+                DropletToggleRow(
+                    title: String(dropletLocalized: "Only when hovering the notch"),
+                    subtitle: String(dropletLocalized: "Only start edge drags and corner taps when the pointer is over the notch."),
+                    isOn: $engine.settings.requireNotchHover
+                )
+                .dropletSettingsSearchAnchor("fringe.notchHover")
+
                 DropletSliderRow(
-                    title: "Edge width",
+                    title: String(dropletLocalized: "Edge width"),
                     value: "\(Int((engine.settings.edgeMarginFraction * 100).rounded()))%",
                     binding: $engine.settings.edgeMarginFraction,
                     range: FringeSettings.edgeMarginRange,
                     step: 0.01
                 )
+                .dropletSettingsSearchAnchor("fringe.edgeWidth")
+
                 DropletSliderRow(
-                    title: "Start zone",
+                    title: String(dropletLocalized: "Start zone"),
                     value: "\(Int((engine.settings.startZoneFraction * 100).rounded()))%",
                     binding: $engine.settings.startZoneFraction,
                     range: FringeSettings.startZoneRange,
                     step: 0.05
                 )
+                .dropletSettingsSearchAnchor("fringe.startZone")
+
                 DropletSliderRow(
-                    title: "Travel per step",
+                    title: String(dropletLocalized: "Travel per step"),
                     value: "\(Int((engine.settings.stepDistance * 100).rounded()))%",
                     binding: $engine.settings.stepDistance,
                     range: FringeSettings.stepDistanceRange,
                     step: 0.01
                 )
+                .dropletSettingsSearchAnchor("fringe.stepDistance")
             }
         }
     }
 
-    // MARK: - 7. Diagnostics & Reset
+    // MARK: - 5. Diagnostics & Reset
 
     private var diagnosticsAndResetSection: some View {
         DropletSettingsSection {
-            settingsSectionHeader("Diagnostics and reset")
+            settingsSectionHeader(LocalizedStringKey(String(dropletLocalized: "Diagnostics and reset")))
         } content: {
             DropletSettingsCard {
                 DropletControlRow(
-                    title: "Logs",
-                    infoTip: "Attach these when you report a problem."
+                    title: String(dropletLocalized: "Logs"),
+                    infoTip: String(dropletLocalized: "Attach these when you report a problem.")
                 ) {
                     HStack(spacing: DroppySpacing.sm) {
-                        Button(isExporting ? "Exporting…" : "Export…") {
+                        Button(isExporting ? String(dropletLocalized: "Exporting…") : String(dropletLocalized: "Export…")) {
                             exportLogs()
                         }
-                        .buttonStyle(.bordered)
                         .disabled(isExporting)
 
-                        Button("Show in Finder") {
+                        Button(String(dropletLocalized: "Show in Finder")) {
                             FringeLogExporter.showLogsInFinder()
                         }
-                        .buttonStyle(.bordered)
                     }
                 }
+                .dropletSettingsSearchAnchor("fringe.logs")
+
                 DropletControlRow(
-                    title: "Reset to defaults",
-                    infoTip: "Restores standard corner actions, edge sliders, and sensitivity thresholds."
+                    title: String(dropletLocalized: "Reset to defaults"),
+                    infoTip: String(dropletLocalized: "Restores standard corner actions, edge sliders, and sensitivity thresholds.")
                 ) {
-                    Button("Reset…", role: .destructive) {
+                    Button(String(dropletLocalized: "Reset…"), role: .destructive) {
                         resetToDefaults()
                     }
-                    .buttonStyle(.bordered)
+                    .dropletSettingsButton(destructive: true)
                 }
+                .dropletSettingsSearchAnchor("fringe.reset")
             }
         }
     }
 
     private func resetToDefaults() {
-        let confirmed = DropletConfirmationDialog.present(
-            title: "Reset Fringe to defaults?",
-            message: "This will restore all corner triggers, edge gestures, modifier keys, and sensitivity thresholds to clean defaults.",
-            confirmTitle: "Reset",
-            symbol: "arrow.counterclockwise"
-        )
-        if confirmed {
+        Task { @MainActor in
+            guard await DropletConfirmationDialog.confirm(
+                title: String(dropletLocalized: "Reset Fringe to defaults?"),
+                message: String(dropletLocalized: "This will restore all corner triggers, edge gestures, modifier keys, and sensitivity thresholds to clean defaults."),
+                confirmTitle: String(dropletLocalized: "Reset"),
+                symbol: "arrow.counterclockwise",
+                isDestructive: true
+            ), engine.host != nil else {
+                return
+            }
+
             let wasEnabled = engine.settings.isEnabled
             var defaults = FringeSettings()
             defaults.isEnabled = wasEnabled
@@ -298,13 +308,28 @@ public struct FringeSettingsPane: View {
     }
 
     private func exportLogs() {
+        guard !isExporting else { return }
         isExporting = true
-        Task { @MainActor in
+        exportTask?.cancel()
+        exportTask = Task { @MainActor in
             do {
                 let archiveURL = try await FringeLogExporter.exportLogs()
+                guard !Task.isCancelled, engine.host != nil else {
+                    let exportDirectory = archiveURL.deletingLastPathComponent()
+                    Task.detached(priority: .utility) {
+                        if exportDirectory.lastPathComponent.hasPrefix("Fringe-Logs-Export-") {
+                            try? FileManager.default.removeItem(at: exportDirectory)
+                        } else {
+                            try? FileManager.default.removeItem(at: archiveURL)
+                        }
+                    }
+                    isExporting = false
+                    exportTask = nil
+                    return
+                }
 
                 let panel = NSSavePanel()
-                panel.title = "Export logs"
+                panel.title = String(dropletLocalized: "Export logs")
                 panel.nameFieldStringValue = archiveURL.lastPathComponent
                 panel.allowedContentTypes = [.zip]
                 panel.canCreateDirectories = true
@@ -312,26 +337,35 @@ public struct FringeSettingsPane: View {
                 NSApp.activate(ignoringOtherApps: true)
 
                 panel.begin { response in
-                    defer {
-                        try? FileManager.default.removeItem(at: archiveURL)
-                        self.isExporting = false
-                    }
-
-                    guard response == .OK, let destinationURL = panel.url else { return }
-
-                    do {
-                        let fileManager = FileManager.default
-                        if fileManager.fileExists(atPath: destinationURL.path) {
-                            try fileManager.removeItem(at: destinationURL)
+                    let destinationURL = response == .OK ? panel.url : nil
+                    let exportDirectory = archiveURL.deletingLastPathComponent()
+                    Task.detached(priority: .utility) {
+                        defer {
+                            if exportDirectory.lastPathComponent.hasPrefix("Fringe-Logs-Export-") {
+                                try? FileManager.default.removeItem(at: exportDirectory)
+                            } else {
+                                try? FileManager.default.removeItem(at: archiveURL)
+                            }
                         }
-                        try fileManager.copyItem(at: archiveURL, to: destinationURL)
-                    } catch {
-                        FringeLog.error("Export logs failed: \(error.localizedDescription)")
+                        if let destinationURL {
+                            do {
+                                try FringeLogExporter.copyArchiveAtomically(from: archiveURL, to: destinationURL)
+                            } catch {
+                                FringeLog.error("Export logs failed: \(error.localizedDescription)")
+                            }
+                        }
+                        await MainActor.run {
+                            self.isExporting = false
+                            self.exportTask = nil
+                        }
                     }
                 }
             } catch {
                 isExporting = false
-                FringeLog.error("Export logs failed: \(error.localizedDescription)")
+                exportTask = nil
+                if !(error is CancellationError) {
+                    FringeLog.error("Export logs failed: \(error.localizedDescription)")
+                }
             }
         }
     }

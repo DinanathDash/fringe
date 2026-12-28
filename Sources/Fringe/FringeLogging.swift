@@ -40,9 +40,9 @@ public final class FringeRotatingFileLogSink: @unchecked Sendable {
 
     public init(logDirectory: URL? = nil) {
         self.logDirectory = logDirectory ?? Self.defaultLogDirectory
-        queue.sync {
-            self.prepareLogFile()
-            self.purgeOlderLogs()
+        queue.async { [weak self] in
+            self?.prepareLogFile()
+            self?.purgeOlderLogs()
         }
     }
 
@@ -82,8 +82,8 @@ public final class FringeRotatingFileLogSink: @unchecked Sendable {
             // Do not delete current active log file here
             if name == fileName { continue }
 
-            if let attributes = try? fileManager.attributesOfItem(atPath: file.path),
-               let modDate = attributes[.modificationDate] as? Date,
+            if let resourceValues = try? file.resourceValues(forKeys: [.contentModificationDateKey]),
+               let modDate = resourceValues.contentModificationDate,
                modDate < cutoffDate {
                 try? fileManager.removeItem(at: file)
             }
@@ -103,6 +103,44 @@ public final class FringeRotatingFileLogSink: @unchecked Sendable {
     public func flush() {
         queue.sync {
             try? fileHandle?.synchronize()
+        }
+    }
+
+    public func flushAsync() async {
+        await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                try? self?.fileHandle?.synchronize()
+                continuation.resume()
+            }
+        }
+    }
+
+    public func close() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            try? self.fileHandle?.synchronize()
+            try? self.fileHandle?.close()
+            self.fileHandle = nil
+            self.currentFileSize = 0
+        }
+    }
+
+    /// Copies current log files into `stagingDirectory` while serialized against writes and rotation.
+    fileprivate func snapshotLogs(into stagingDirectory: URL) async throws -> Int {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(returning: 0)
+                    return
+                }
+                do {
+                    try? self.fileHandle?.synchronize()
+                    let count = try FringeLogExporter.copyLogFiles(from: self.logDirectory, to: stagingDirectory, initializeIfMissing: true)
+                    continuation.resume(returning: count)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
         }
     }
 
@@ -193,30 +231,23 @@ public enum FringeLogExporter {
         return formatter
     }()
 
-    public static func exportLogs(
-        from directory: URL = FringeRotatingFileLogSink.defaultLogDirectory,
-        date: Date = Date()
-    ) async throws -> URL {
-        FringeRotatingFileLogSink.shared.flush()
-
+    nonisolated fileprivate static func copyLogFiles(
+        from sourceDirectory: URL,
+        to stagingDirectory: URL,
+        initializeIfMissing: Bool
+    ) throws -> Int {
         let fileManager = FileManager.default
-        if !fileManager.fileExists(atPath: directory.path) {
-            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        if !fileManager.fileExists(atPath: sourceDirectory.path) {
+            try fileManager.createDirectory(at: sourceDirectory, withIntermediateDirectories: true)
         }
 
-        let mainLogURL = directory.appendingPathComponent("fringe.log")
-        if !fileManager.fileExists(atPath: mainLogURL.path) {
-            if directory == FringeRotatingFileLogSink.defaultLogDirectory {
-                FringeLog.info("Log session initialized for export")
-                FringeRotatingFileLogSink.shared.flush()
-            }
-            if !fileManager.fileExists(atPath: mainLogURL.path) {
-                fileManager.createFile(atPath: mainLogURL.path, contents: "Fringe log session initialized\n".data(using: .utf8))
-            }
+        let mainLogURL = sourceDirectory.appendingPathComponent("fringe.log")
+        if initializeIfMissing && !fileManager.fileExists(atPath: mainLogURL.path) {
+            fileManager.createFile(atPath: mainLogURL.path, contents: "Fringe log session initialized\n".data(using: .utf8))
         }
 
         let contents = try fileManager.contentsOfDirectory(
-            at: directory,
+            at: sourceDirectory,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         )
@@ -226,54 +257,139 @@ public enum FringeLogExporter {
             return name.hasPrefix("fringe") && name.hasSuffix(".log")
         }.sorted { $0.lastPathComponent < $1.lastPathComponent }
 
-        guard !logFiles.isEmpty else {
-            throw NSError(domain: "FringeLogExporter", code: 1, userInfo: [NSLocalizedDescriptionKey: "No log files found to export."])
-        }
+        guard !logFiles.isEmpty else { return 0 }
 
-        let dateString = dateFormatter.string(from: date)
-        let archiveURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("Fringe-Logs-\(dateString).zip")
-        if fileManager.fileExists(atPath: archiveURL.path) {
-            try? fileManager.removeItem(at: archiveURL)
+        try fileManager.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+        for fileURL in logFiles {
+            try fileManager.copyItem(at: fileURL, to: stagingDirectory.appendingPathComponent(fileURL.lastPathComponent))
         }
+        return logFiles.count
+    }
 
-        // Foundation zips the folder itself (a coordinated read "for
-        // uploading"), so no process is started inside Droppy. Off the main
-        // thread: it reads and compresses every log file.
-        try await Task.detached(priority: .utility) {
-            var coordinationError: NSError?
-            var copyError: Error?
-            NSFileCoordinator().coordinate(readingItemAt: directory, options: .forUploading, error: &coordinationError) { zipURL in
-                do {
-                    try FileManager.default.copyItem(at: zipURL, to: archiveURL)
-                } catch {
-                    copyError = error
-                }
+    /// Stages in the destination's replacement directory before swapping so a
+    /// failed copy never deletes an existing archive at `destinationURL`.
+    nonisolated public static func copyArchiveAtomically(from sourceURL: URL, to destinationURL: URL) throws {
+        let fileManager = FileManager.default
+        let stagingDir = try fileManager.url(
+            for: .itemReplacementDirectory,
+            in: .userDomainMask,
+            appropriateFor: destinationURL,
+            create: true
+        )
+        defer { try? fileManager.removeItem(at: stagingDir) }
+
+        let stagedURL = stagingDir.appendingPathComponent(destinationURL.lastPathComponent)
+        try fileManager.copyItem(at: sourceURL, to: stagedURL)
+
+        if fileManager.fileExists(atPath: destinationURL.path) {
+            _ = try fileManager.replaceItemAt(destinationURL, withItemAt: stagedURL)
+        } else {
+            do {
+                try fileManager.moveItem(at: stagedURL, to: destinationURL)
+            } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError {
+                _ = try fileManager.replaceItemAt(destinationURL, withItemAt: stagedURL)
             }
-            if let error = coordinationError ?? copyError { throw error }
-        }.value
-
-        guard fileManager.fileExists(atPath: archiveURL.path) else {
-            throw NSError(domain: "FringeLogExporter", code: 2, userInfo: [NSLocalizedDescriptionKey: "The log archive was not created."])
         }
-        return archiveURL
+    }
+
+    public static func exportLogs(
+        from directory: URL = FringeRotatingFileLogSink.defaultLogDirectory,
+        date: Date = Date()
+    ) async throws -> URL {
+        let dateString = dateFormatter.string(from: date)
+        let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let exportID = UUID().uuidString
+        let stagingDirectory = tempRoot.appendingPathComponent("Fringe-Logs-Staging-\(exportID)", isDirectory: true)
+        let exportDirectory = tempRoot.appendingPathComponent("Fringe-Logs-Export-\(exportID)", isDirectory: true)
+        let archiveURL = exportDirectory.appendingPathComponent("Fringe-Logs-\(dateString).zip")
+
+        let copiedCount: Int
+        if directory == FringeRotatingFileLogSink.defaultLogDirectory {
+            copiedCount = try await FringeRotatingFileLogSink.shared.snapshotLogs(into: stagingDirectory)
+        } else {
+            let copyTask = Task.detached(priority: .utility) {
+                try copyLogFiles(from: directory, to: stagingDirectory, initializeIfMissing: true)
+            }
+            copiedCount = try await withTaskCancellationHandler {
+                try await copyTask.value
+            } onCancel: {
+                copyTask.cancel()
+            }
+        }
+
+        do {
+            try Task.checkCancellation()
+
+            guard copiedCount > 0 else {
+                throw NSError(domain: "FringeLogExporter", code: 1, userInfo: [NSLocalizedDescriptionKey: "No log files found to export."])
+            }
+
+            try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+
+            // Foundation zips the frozen staging folder off the main thread so
+            // compression never blocks Droppy or races with active log rotation.
+            let coordinator = NSFileCoordinator()
+            let archiveTask = Task.detached(priority: .utility) {
+                defer { try? FileManager.default.removeItem(at: stagingDirectory) }
+                try Task.checkCancellation()
+                var coordinationError: NSError?
+                var copyError: Error?
+                coordinator.coordinate(readingItemAt: stagingDirectory, options: .forUploading, error: &coordinationError) { zipURL in
+                    do {
+                        try Task.checkCancellation()
+                        try copyArchiveAtomically(from: zipURL, to: archiveURL)
+                    } catch {
+                        copyError = error
+                    }
+                }
+                if let error = coordinationError ?? copyError { throw error }
+            }
+            try await withTaskCancellationHandler {
+                try await archiveTask.value
+            } onCancel: {
+                archiveTask.cancel()
+                coordinator.cancel()
+            }
+
+            try Task.checkCancellation()
+
+            guard FileManager.default.fileExists(atPath: archiveURL.path) else {
+                throw NSError(domain: "FringeLogExporter", code: 2, userInfo: [NSLocalizedDescriptionKey: "The log archive was not created."])
+            }
+            return archiveURL
+        } catch {
+            try? FileManager.default.removeItem(at: stagingDirectory)
+            try? FileManager.default.removeItem(at: exportDirectory)
+            throw error
+        }
     }
 
     public static func showLogsInFinder(directory: URL = FringeRotatingFileLogSink.defaultLogDirectory) {
-        let fileManager = FileManager.default
-        if !fileManager.fileExists(atPath: directory.path) {
-            try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-            FringeLog.info("Created logs directory")
-            FringeRotatingFileLogSink.shared.flush()
-        }
-        let currentLog = directory.appendingPathComponent("fringe.log")
-        if !fileManager.fileExists(atPath: currentLog.path) {
-            fileManager.createFile(atPath: currentLog.path, contents: nil)
-        }
-        if fileManager.fileExists(atPath: currentLog.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([currentLog])
-        } else {
-            NSWorkspace.shared.open(directory)
+        let isDefault = directory == FringeRotatingFileLogSink.defaultLogDirectory
+        Task.detached(priority: .userInitiated) {
+            if isDefault {
+                await FringeRotatingFileLogSink.shared.flushAsync()
+            }
+            let fileManager = FileManager.default
+            if !fileManager.fileExists(atPath: directory.path) {
+                try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+                if isDefault {
+                    FringeLog.info("Created logs directory")
+                    await FringeRotatingFileLogSink.shared.flushAsync()
+                }
+            }
+            let currentLog = directory.appendingPathComponent("fringe.log")
+            if !fileManager.fileExists(atPath: currentLog.path) {
+                fileManager.createFile(atPath: currentLog.path, contents: nil)
+            }
+            let targetExists = fileManager.fileExists(atPath: currentLog.path)
+            await MainActor.run {
+                if targetExists {
+                    NSWorkspace.shared.activateFileViewerSelecting([currentLog])
+                } else {
+                    NSWorkspace.shared.open(directory)
+                }
+            }
         }
     }
 }

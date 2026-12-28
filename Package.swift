@@ -12,12 +12,13 @@ let package = Package(
         .library(name: "Fringe", type: .dynamic, targets: ["Fringe"])
     ],
     dependencies: [
-        .package(url: "https://gitlab.com/droppyformac1/droppykit.git", from: "1.23.0")
+        .package(url: "https://gitlab.com/droppyformac1/droppykit.git", from: "1.36.0")
     ],
     targets: [
         .target(
             name: "Fringe",
             dependencies: [.product(name: "DroppyKit", package: "droppykit")],
+            exclude: ["Localizable.xcstrings"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .executableTarget(

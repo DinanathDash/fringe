@@ -21,7 +21,7 @@ It is a fluid, tactile way to control volume, brightness, and media without brea
 3. **Track edge controls**:
    - **Skip tracks**: slide once along an edge set to Skip tracks to skip forward (slide right/up) or backward (slide left/down) by a single track per swipe. Edges are strictly reserved for sliding gestures so they never conflict with taps or corner actions.
 4. **One finger only**: a resting palm or a second finger stops a drag and can never start one, and a drag that wanders into the middle of the trackpad stops. One-finger drags never scroll the page under the pointer.
-5. **An optional key**: ask for Fn (Globe), Option, Control or Command to be held while you drag.
+5. **Optional guards**: ask for Fn (Globe), Option, Control or Command to be held while you drag, require a Force Click, or require the pointer to be hovering over the notch when a gesture starts.
 6. **Media keys**: each step posts the hardware volume, brightness, media or keyboard backlight key (`NX_KEYTYPE` system events, `NSEvent.otherEvent`), public API only.
 7. **Listen-only**: Fringe's CoreGraphics event tap watches trackpad gesture events in `.listenOnly` mode, and only while gestures are on. It never sees a key and never swallows, delays or alters an event.
 8. **One action per edge**: Volume, Display brightness, Keyboard backlight, and Skip tracks each live on at most one edge; an edge can also be off.
@@ -32,7 +32,7 @@ It is a fluid, tactile way to control volume, brightness, and media without brea
 ## Surfaces
 
 - **Shelf widget**: a 3x3 trackpad map showing corners in the corners and edges on the sides wrapped around the camera notch (415 x 143 pt), with single-tap wash pause control. In a row with other widgets it adapts seamlessly to glyphs.
-- **Settings pane**: permissions status, gestures switch, corner actions, each edge's action, key to hold, edge width, start zone, travel per step, haptics, and logs.
+- **Settings pane**: permissions status, gestures switch, corner actions, each edge's action, key to hold, Force Click and notch hover guards, edge width, start zone, travel per step, haptics, and logs.
 
 ## Permissions
 

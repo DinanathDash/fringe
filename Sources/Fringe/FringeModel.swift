@@ -4,6 +4,7 @@
 //
 
 import AppKit
+@_weakLinked import DroppyKit
 import Foundation
 import SwiftUI
 
@@ -17,10 +18,19 @@ public enum FringeEdge: String, CaseIterable, Identifiable, Codable, Sendable {
 
     public var label: String {
         switch self {
-        case .left: return "Left edge"
-        case .right: return "Right edge"
-        case .top: return "Top edge"
-        case .bottom: return "Bottom edge"
+        case .left: return String(dropletLocalized: "Left edge")
+        case .right: return String(dropletLocalized: "Right edge")
+        case .top: return String(dropletLocalized: "Top edge")
+        case .bottom: return String(dropletLocalized: "Bottom edge")
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .left: return String(dropletLocalized: "Left")
+        case .right: return String(dropletLocalized: "Right")
+        case .top: return String(dropletLocalized: "Top")
+        case .bottom: return String(dropletLocalized: "Bottom")
         }
     }
 
@@ -36,8 +46,8 @@ public enum FringeEdge: String, CaseIterable, Identifiable, Codable, Sendable {
     /// How a drag along this edge moves, for the shelf widget.
     public var directionLabel: String {
         switch self {
-        case .left, .right: return "Up or down"
-        case .top, .bottom: return "Left or right"
+        case .left, .right: return String(dropletLocalized: "up or down")
+        case .top, .bottom: return String(dropletLocalized: "left or right")
         }
     }
 }
@@ -52,19 +62,19 @@ public enum FringeCorner: String, CaseIterable, Identifiable, Codable, Sendable 
 
     public var label: String {
         switch self {
-        case .topLeft: return "Top-left corner"
-        case .topRight: return "Top-right corner"
-        case .bottomLeft: return "Bottom-left corner"
-        case .bottomRight: return "Bottom-right corner"
+        case .topLeft: return String(dropletLocalized: "Top-left corner")
+        case .topRight: return String(dropletLocalized: "Top-right corner")
+        case .bottomLeft: return String(dropletLocalized: "Bottom-left corner")
+        case .bottomRight: return String(dropletLocalized: "Bottom-right corner")
         }
     }
 
     public var shortLabel: String {
         switch self {
-        case .topLeft: return "Top-left"
-        case .topRight: return "Top-right"
-        case .bottomLeft: return "Bottom-left"
-        case .bottomRight: return "Bottom-right"
+        case .topLeft: return String(dropletLocalized: "Top-left")
+        case .topRight: return String(dropletLocalized: "Top-right")
+        case .bottomLeft: return String(dropletLocalized: "Bottom-left")
+        case .bottomRight: return String(dropletLocalized: "Bottom-right")
         }
     }
 
@@ -88,19 +98,19 @@ public enum FringeCornerAction: String, CaseIterable, Identifiable, Codable, Sen
 
     public var label: String {
         switch self {
-        case .none: return "Off"
-        case .mute: return "Mute volume"
-        case .screenshot: return "Screenshots"
-        case .playPause: return "Play / Pause"
+        case .none: return String(dropletLocalized: "Off")
+        case .mute: return String(dropletLocalized: "Mute volume")
+        case .screenshot: return String(dropletLocalized: "Screenshots")
+        case .playPause: return String(dropletLocalized: "Play / Pause")
         }
     }
 
     public var shortLabel: String {
         switch self {
-        case .none: return "Off"
-        case .mute: return "Mute"
-        case .screenshot: return "Screenshots"
-        case .playPause: return "Play / Pause"
+        case .none: return String(dropletLocalized: "Off")
+        case .mute: return String(dropletLocalized: "Mute")
+        case .screenshot: return String(dropletLocalized: "Screenshots")
+        case .playPause: return String(dropletLocalized: "Play / Pause")
         }
     }
 
@@ -142,11 +152,11 @@ public enum FringeAction: String, CaseIterable, Identifiable, Codable, Sendable 
 
     public var label: String {
         switch self {
-        case .volume: return "Volume"
-        case .brightness: return "Display brightness"
-        case .keyboardBrightness: return "Keyboard backlight"
-        case .media: return "Skip tracks"
-        case .none: return "Off"
+        case .volume: return String(dropletLocalized: "Volume")
+        case .brightness: return String(dropletLocalized: "Display brightness")
+        case .keyboardBrightness: return String(dropletLocalized: "Keyboard backlight")
+        case .media: return String(dropletLocalized: "Skip tracks")
+        case .none: return String(dropletLocalized: "Off")
         }
     }
 
@@ -162,11 +172,11 @@ public enum FringeAction: String, CaseIterable, Identifiable, Codable, Sendable 
 
     public var shortLabel: String {
         switch self {
-        case .volume: return "Volume"
-        case .brightness: return "Brightness"
-        case .keyboardBrightness: return "Keyboard"
-        case .media: return "Skip"
-        case .none: return "Off"
+        case .volume: return String(dropletLocalized: "Volume")
+        case .brightness: return String(dropletLocalized: "Brightness")
+        case .keyboardBrightness: return String(dropletLocalized: "Keyboard")
+        case .media: return String(dropletLocalized: "Skip")
+        case .none: return String(dropletLocalized: "Off")
         }
     }
 
@@ -211,11 +221,11 @@ public enum ModifierGuard: String, CaseIterable, Identifiable, Codable, Sendable
 
     public var label: String {
         switch self {
-        case .none: return "No key"
-        case .fn: return "Fn (Globe)"
-        case .option: return "Option (⌥)"
-        case .control: return "Control (⌃)"
-        case .command: return "Command (⌘)"
+        case .none: return String(dropletLocalized: "No key")
+        case .fn: return String(dropletLocalized: "Fn (Globe)")
+        case .option: return String(dropletLocalized: "Option (⌥)")
+        case .control: return String(dropletLocalized: "Control (⌃)")
+        case .command: return String(dropletLocalized: "Command (⌘)")
         }
     }
 
@@ -298,6 +308,9 @@ public struct FringeSettings: Codable, Equatable, Sendable {
     /// Requires pressing down on the trackpad (Force Click) while sliding.
     public var requireForceClick: Bool = false
 
+    /// Requires the pointer to be hovering over Droppy's notch when starting a gesture.
+    public var requireNotchHover: Bool = false
+
     public init() {}
 
     public init(from decoder: Decoder) throws {
@@ -320,6 +333,7 @@ public struct FringeSettings: Codable, Equatable, Sendable {
         hudFeedbackEnabled = try container.decodeIfPresent(Bool.self, forKey: .hudFeedbackEnabled) ?? defaults.hudFeedbackEnabled
         restoresPointerAfterSlide = try container.decodeIfPresent(Bool.self, forKey: .restoresPointerAfterSlide) ?? defaults.restoresPointerAfterSlide
         requireForceClick = try container.decodeIfPresent(Bool.self, forKey: .requireForceClick) ?? defaults.requireForceClick
+        requireNotchHover = try container.decodeIfPresent(Bool.self, forKey: .requireNotchHover) ?? defaults.requireNotchHover
     }
 
     /// The action an edge is set to.

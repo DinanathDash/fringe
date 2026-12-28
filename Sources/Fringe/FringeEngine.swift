@@ -39,6 +39,7 @@ public final class FringeEngine: ObservableObject {
     @Published public var settings: FringeSettings = FringeSettings() {
         didSet {
             guard settings != oldValue else { return }
+            guard !isLoadingSettings else { return }
             saveSettings()
             applySettings()
         }
@@ -54,8 +55,13 @@ public final class FringeEngine: ObservableObject {
     private var tap: (any FringeListening)?
     private var isLoadingSettings = false
     private var retryTimer: Timer?
+    private var retryAttempts = 0
     private var screenshotProcess: Process?
     private var screenshotDeadlineWorkItem: DispatchWorkItem?
+    private var screenshotLaunchTask: Task<Void, Never>?
+    private var screenshotThumbnailTask: Task<Void, Never>?
+    private var screenshotGeneration: UInt64 = 0
+    private var lastStepHapticTime: TimeInterval = 0
     /// True while Fringe has the pointer detached for the current slide.
     private var isHoldingPointer = false
     /// True once the current slide has stepped and committed a hold, even if
@@ -67,7 +73,15 @@ public final class FringeEngine: ObservableObject {
     /// hold the pointer.
     private var slideStartPointer: CGPoint?
     private static let screenshotDeadlineSeconds: TimeInterval = 10.0
+    private static let screenshotDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd 'at' h.mm.ss\u{202F}a"
+        return formatter
+    }()
     private var lifecycleCancellable: AnyCancellable?
+    private var accessibilityObserver: NSObjectProtocol?
+    private var accessibilityRefreshTask: Task<Void, Never>?
     private var sessionObservers: [NSObjectProtocol] = []
     private var isSessionActive = true
 
@@ -79,7 +93,7 @@ public final class FringeEngine: ObservableObject {
         if let shortcut = host?.shortcuts.currentShortcut(id: FringeDroplet.toggleShortcutID) {
             return shortcut.displayString
         }
-        return "Set up"
+        return String(dropletLocalized: "Set up")
     }
 
     public convenience init() {
@@ -119,8 +133,15 @@ public final class FringeEngine: ObservableObject {
     public func stop() {
         FringeLog.info("FringeEngine stopping")
         host?.log.info("FringeEngine stopping")
+        isVisualizerOpen = false
         lifecycleCancellable?.cancel()
         lifecycleCancellable = nil
+        accessibilityRefreshTask?.cancel()
+        accessibilityRefreshTask = nil
+        if let accessibilityObserver {
+            DistributedNotificationCenter.default().removeObserver(accessibilityObserver)
+            self.accessibilityObserver = nil
+        }
         for observer in sessionObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
@@ -144,7 +165,7 @@ public final class FringeEngine: ObservableObject {
         isLoadingSettings = true
         settings = stored
         isLoadingSettings = false
-        FringeLog.info("Settings loaded: modifierGuard=\(settings.modifierGuard.rawValue) (\(settings.modifierGuard.label)), edges=[L:\(settings.leftAction.label), R:\(settings.rightAction.label), T:\(settings.topAction.label), B:\(settings.bottomAction.label)], restoresPointer=\(settings.restoresPointerAfterSlide), requireForceClick=\(settings.requireForceClick), haptics=\(settings.hapticFeedbackEnabled)")
+        FringeLog.info("Settings loaded: modifierGuard=\(settings.modifierGuard.rawValue) (\(settings.modifierGuard.label)), edges=[L:\(settings.leftAction.label), R:\(settings.rightAction.label), T:\(settings.topAction.label), B:\(settings.bottomAction.label)], restoresPointer=\(settings.restoresPointerAfterSlide), requireForceClick=\(settings.requireForceClick), requireNotchHover=\(settings.requireNotchHover), haptics=\(settings.hapticFeedbackEnabled)")
     }
 
     private func saveSettings() {
@@ -185,7 +206,7 @@ public final class FringeEngine: ObservableObject {
         stopRetryTimer()
 
         let config = FringeGestureConfig(settings: settings)
-        FringeLog.info("Applying settings: enabled=\(settings.isEnabled), modifierGuard=\(settings.modifierGuard.rawValue) (\(settings.modifierGuard.label)), forceClick=\(settings.requireForceClick), margin=\(Int((settings.edgeMarginFraction * 100).rounded()))%, startZone=\(Int((settings.startZoneFraction * 100).rounded()))%, stepDist=\(Int((settings.stepDistance * 100).rounded()))%")
+        FringeLog.info("Applying settings: enabled=\(settings.isEnabled), modifierGuard=\(settings.modifierGuard.rawValue) (\(settings.modifierGuard.label)), forceClick=\(settings.requireForceClick), notchHover=\(settings.requireNotchHover), margin=\(Int((settings.edgeMarginFraction * 100).rounded()))%, startZone=\(Int((settings.startZoneFraction * 100).rounded()))%, stepDist=\(Int((settings.stepDistance * 100).rounded()))%")
         if let tap, tap.isRunning {
             tap.update(config)
             tap.setVisualizerOpen(isVisualizerOpen)
@@ -198,6 +219,9 @@ public final class FringeEngine: ObservableObject {
         let tap = makeListener(config) { [weak self] effect in
             self?.apply(effect)
         }
+        tap.setNotchHoverProvider { [weak self] in
+            self?.isPointerOverNotch ?? false
+        }
         self.tap = tap
         tap.setVisualizerOpen(isVisualizerOpen)
         tap.start()
@@ -206,6 +230,43 @@ public final class FringeEngine: ObservableObject {
         if !isListening {
             startRetryTimer()
         }
+    }
+
+    var isPointerOverNotch: Bool {
+        guard let geometry = host?.environment.notchGeometry,
+              let screen = Self.targetScreen(for: geometry),
+              let notchRect = Self.notchHitRect(for: geometry, in: screen.frame) else {
+            return false
+        }
+        return Self.isPoint(NSEvent.mouseLocation, inInclusiveRect: notchRect)
+    }
+
+    static func targetScreen(for geometry: DropletNotchGeometry) -> NSScreen? {
+        if geometry.displayID != 0,
+           let matched = NSScreen.screens.first(where: {
+               ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == geometry.displayID
+           }) {
+            return matched
+        }
+        if geometry.displayID == 0 || NSScreen.screens.count == 1 {
+            return NSScreen.main ?? NSScreen.screens.first
+        }
+        return nil
+    }
+
+    static func notchHitRect(for geometry: DropletNotchGeometry, in screenFrame: CGRect) -> CGRect? {
+        let width = geometry.closedWidth
+        let height = geometry.closedHeight > 0 ? geometry.closedHeight : geometry.compactRowHeight
+        guard width > 0, height > 0 else { return nil }
+        let topInset = max(0, geometry.cutoutTopInset)
+        let maxY = screenFrame.maxY - topInset
+        let minY = maxY - height
+        let minX = screenFrame.midX - (width * 0.5)
+        return CGRect(x: minX, y: minY, width: width, height: height)
+    }
+
+    static func isPoint(_ point: CGPoint, inInclusiveRect rect: CGRect) -> Bool {
+        point.x >= rect.minX && point.x <= rect.maxX && point.y >= rect.minY && point.y <= rect.maxY
     }
 
     private func stopListening() {
@@ -224,16 +285,32 @@ public final class FringeEngine: ObservableObject {
 
     private func startRetryTimer() {
         guard retryTimer == nil else { return }
-        retryTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        scheduleRetryTimer(interval: retryAttempts < 15 ? 1.0 : 5.0)
+    }
+
+    private func scheduleRetryTimer(interval: TimeInterval) {
+        retryTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
-                self?.checkAccessibilityAndRetry()
+                guard let self else {
+                    timer.invalidate()
+                    return
+                }
+                self.retryAttempts += 1
+                self.checkAccessibilityAndRetry()
+                if self.retryAttempts == 15, self.retryTimer === timer {
+                    self.scheduleRetryTimer(interval: 5.0)
+                }
             }
         }
+        timer.tolerance = interval * 0.25
+        retryTimer = timer
     }
 
     private func stopRetryTimer() {
         retryTimer?.invalidate()
         retryTimer = nil
+        retryAttempts = 0
     }
 
     private func checkAccessibilityAndRetry() {
@@ -301,7 +378,31 @@ public final class FringeEngine: ObservableObject {
                 }
             }
 
+        if let accessibilityObserver {
+            DistributedNotificationCenter.default().removeObserver(accessibilityObserver)
+            self.accessibilityObserver = nil
+        }
+        accessibilityObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.accessibility.api"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.accessibilityRefreshTask?.cancel()
+                self.accessibilityRefreshTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    guard let self, !Task.isCancelled else { return }
+                    self.accessibilityRefreshTask = nil
+                    self.refreshAccessibilityStatus()
+                }
+            }
+        }
+
         let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for observer in sessionObservers {
+            workspaceCenter.removeObserver(observer)
+        }
         let resignObserver = workspaceCenter.addObserver(
             forName: NSWorkspace.sessionDidResignActiveNotification,
             object: nil,
@@ -410,6 +511,9 @@ public final class FringeEngine: ObservableObject {
         case .stepped:
             holdPointerIfWanted()
             guard settings.hapticFeedbackEnabled else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - lastStepHapticTime >= 0.005 else { return }
+            lastStepHapticTime = now
             // .levelChange is the firm click macOS uses between pressure levels.
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
         case let .touchesUpdated(touches):
@@ -493,76 +597,181 @@ public final class FringeEngine: ObservableObject {
     func takeScreenshot() {
         stopScreenshotProcess()
 
-        let desktopURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory() + "/Desktop")
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd 'at' h.mm.ss\u{202F}a"
-        let dateStr = formatter.string(from: Date())
-        let filename = "Screenshot \(dateStr).png"
-        let destinationURL = desktopURL.appendingPathComponent(filename)
+        screenshotGeneration &+= 1
+        let generation = screenshotGeneration
+        let dateStr = Self.screenshotDateFormatter.string(from: Date())
 
-        // droppykit-lint: allow process: macOS /usr/sbin/screencapture for corner double-tap screenshot action; runs with terminationHandler, 10s deadline, group kill(-pid, SIGTERM), and cancellation in stop()/deactivate()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        process.arguments = [destinationURL.path]
+        screenshotLaunchTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let fileManager = FileManager.default
+            let desktopURL = fileManager.urls(for: .desktopDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory() + "/Desktop")
+            var candidateURL = desktopURL.appendingPathComponent("Screenshot \(dateStr).png")
+            var suffix = 2
+            while !Task.isCancelled && fileManager.fileExists(atPath: candidateURL.path) {
+                candidateURL = desktopURL.appendingPathComponent("Screenshot \(dateStr) (\(suffix)).png")
+                suffix += 1
+            }
+            let destinationURL = candidateURL
 
-        process.terminationHandler = { [weak self, weak process] proc in
-            let status = proc.terminationStatus
-            Task { @MainActor [weak self, weak process] in
-                guard let self, self.screenshotProcess === process else { return }
-                self.screenshotDeadlineWorkItem?.cancel()
-                self.screenshotDeadlineWorkItem = nil
-                self.screenshotProcess = nil
-                if status == 0 {
-                    if self.settings.hudFeedbackEnabled {
-                        FringeHUD.presentScreenshot(url: destinationURL, host: self.host)
-                    }
-                } else {
-                    FringeLog.error("Screenshot process failed with exit code \(status)")
+            guard !Task.isCancelled else { return }
+
+            // droppykit-lint: allow process: macOS /usr/sbin/screencapture for corner double-tap screenshot action; runs with terminationHandler, 10s deadline, group kill(-pid, SIGTERM), and cancellation in stop()/deactivate()
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.arguments = [destinationURL.path]
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+
+            process.terminationHandler = { [weak self] proc in
+                let status = proc.terminationStatus
+                Task { @MainActor [weak self] in
+                    self?.handleScreenshotTermination(
+                        generation: generation,
+                        process: proc,
+                        status: status,
+                        destinationURL: destinationURL
+                    )
                 }
+            }
+
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                await MainActor.run { [weak self] in
+                    guard let self, self.screenshotGeneration == generation else { return }
+                    self.screenshotLaunchTask = nil
+                    FringeLog.error("Failed to run screenshot process: \(error.localizedDescription)")
+                }
+                return
+            }
+
+            await MainActor.run { [weak self] in
+                guard let self else {
+                    process.terminationHandler = nil
+                    if process.isRunning {
+                        Task.detached(priority: .utility) { await Self.terminateProcess(process) }
+                    }
+                    return
+                }
+                guard !Task.isCancelled, self.screenshotGeneration == generation else {
+                    process.terminationHandler = nil
+                    if process.isRunning {
+                        Task.detached(priority: .utility) { await Self.terminateProcess(process) }
+                    }
+                    return
+                }
+
+                self.screenshotLaunchTask = nil
+                self.screenshotProcess = process
+
+                if !process.isRunning {
+                    self.handleScreenshotTermination(
+                        generation: generation,
+                        process: process,
+                        status: process.terminationStatus,
+                        destinationURL: destinationURL
+                    )
+                    return
+                }
+
+                let deadlineItem = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.screenshotGeneration == generation,
+                              let active = self.screenshotProcess, active === process else { return }
+                        self.screenshotGeneration &+= 1
+                        self.screenshotProcess = nil
+                        self.screenshotDeadlineWorkItem = nil
+                        active.terminationHandler = nil
+                        if active.isRunning {
+                            FringeLog.warning("Screenshot process exceeded deadline; terminating")
+                            Task.detached(priority: .utility) { await Self.terminateProcess(active) }
+                        }
+                    }
+                }
+                self.screenshotDeadlineWorkItem = deadlineItem
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.screenshotDeadlineSeconds, execute: deadlineItem)
             }
         }
+    }
 
-        do {
-            try process.run()
-            screenshotProcess = process
+    private func handleScreenshotTermination(
+        generation: UInt64,
+        process: Process,
+        status: Int32,
+        destinationURL: URL
+    ) {
+        guard screenshotGeneration == generation else { return }
+        screenshotGeneration &+= 1
+        screenshotLaunchTask = nil
+        screenshotDeadlineWorkItem?.cancel()
+        screenshotDeadlineWorkItem = nil
+        screenshotProcess = nil
+        process.terminationHandler = nil
 
-            let deadlineItem = DispatchWorkItem { [weak self, weak process] in
-                Task { @MainActor [weak self, weak process] in
-                    guard let self, let process, self.screenshotProcess === process else { return }
-                    if process.isRunning {
-                        FringeLog.warning("Screenshot process exceeded deadline; terminating")
-                        Self.terminateProcess(process)
-                    }
-                    self.screenshotProcess = nil
-                    self.screenshotDeadlineWorkItem = nil
+        if status == 0 {
+            guard settings.hudFeedbackEnabled, host != nil else { return }
+            screenshotThumbnailTask?.cancel()
+            screenshotThumbnailTask = Task.detached(priority: .userInitiated) { [weak self] in
+                let thumbnail = FringeHUD.loadThumbnail(from: destinationURL)
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    self.screenshotThumbnailTask = nil
+                    guard self.settings.hudFeedbackEnabled, let host = self.host else { return }
+                    FringeHUD.presentScreenshot(url: destinationURL, thumbnail: thumbnail, host: host)
                 }
             }
-            screenshotDeadlineWorkItem = deadlineItem
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.screenshotDeadlineSeconds, execute: deadlineItem)
-        } catch {
-            FringeLog.error("Failed to run screenshot process: \(error.localizedDescription)")
-            stopScreenshotProcess()
+        } else {
+            FringeLog.error("Screenshot process failed with exit code \(status)")
         }
     }
 
     func stopScreenshotProcess() {
+        screenshotGeneration &+= 1
+        screenshotLaunchTask?.cancel()
+        screenshotLaunchTask = nil
+        screenshotThumbnailTask?.cancel()
+        screenshotThumbnailTask = nil
         screenshotDeadlineWorkItem?.cancel()
         screenshotDeadlineWorkItem = nil
         if let process = screenshotProcess {
-            if process.isRunning {
-                Self.terminateProcess(process)
-            }
             screenshotProcess = nil
+            process.terminationHandler = nil
+            if process.isRunning {
+                Task.detached(priority: .utility) {
+                    await Self.terminateProcess(process)
+                }
+            }
         }
     }
 
-    private static func terminateProcess(_ process: Process) {
+    nonisolated private static func terminateProcess(_ process: Process) async {
+        guard process.isRunning else { return }
         let pid = process.processIdentifier
+        let pgid = pid > 0 ? getpgid(pid) : -1
+        let ownPgid = getpgrp()
+
         process.terminate()
-        if pid > 0 {
-            kill(-pid, SIGTERM)
+        if pgid > 0 && pgid != ownPgid {
+            kill(-pgid, SIGTERM)
+        }
+
+        // Wait briefly off the main thread before escalating to SIGKILL so a
+        // stalled child cannot linger without blocking unrelated work.
+        for _ in 0..<10 {
+            guard process.isRunning else { return }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        if process.isRunning {
+            if pgid > 0 && pgid != ownPgid {
+                kill(-pgid, SIGKILL)
+            }
+            if pid > 0 && pid != getpid() {
+                kill(pid, SIGKILL)
+            }
         }
     }
 }
@@ -584,6 +793,7 @@ struct FringeGestureConfig: Sendable, Equatable {
     var stepDistance: CGFloat
     var modifierGuard: ModifierGuard
     var requireForceClick: Bool
+    var requireNotchHover: Bool
 
     init(settings: FringeSettings) {
         leftAction = settings.leftAction
@@ -602,6 +812,7 @@ struct FringeGestureConfig: Sendable, Equatable {
                                    FringeSettings.stepDistanceRange.upperBound))
         modifierGuard = settings.modifierGuard
         requireForceClick = settings.requireForceClick
+        requireNotchHover = settings.requireNotchHover
     }
 
     func action(for edge: FringeEdge) -> FringeAction {
@@ -642,6 +853,11 @@ protocol FringeListening: AnyObject {
     func stop()
     func update(_ config: FringeGestureConfig)
     func setVisualizerOpen(_ isOpen: Bool)
+    func setNotchHoverProvider(_ provider: @escaping () -> Bool)
+}
+
+extension FringeListening {
+    func setNotchHoverProvider(_ provider: @escaping () -> Bool) {}
 }
 
 /// A listen-only tap on trackpad gesture events, on the main run loop, as
@@ -670,6 +886,7 @@ final class FringeEdgeTap: FringeListening {
     private var config: FringeGestureConfig
     private var tracker = FringeGestureTracker()
     private let onEffect: (FringeGestureEffect) -> Void
+    private var isPointerOverNotch: () -> Bool
     private var isVisualizerOpen = false
     private var stallWorkItem: DispatchWorkItem?
     /// How long an engaged slide may go without a gesture event before a
@@ -678,18 +895,27 @@ final class FringeEdgeTap: FringeListening {
 
     var isRunning: Bool { tap != nil }
 
-    init(config: FringeGestureConfig, onEffect: @escaping (FringeGestureEffect) -> Void) {
+    init(
+        config: FringeGestureConfig,
+        onEffect: @escaping (FringeGestureEffect) -> Void,
+        isPointerOverNotch: @escaping () -> Bool = { true }
+    ) {
         self.config = config
         self.onEffect = onEffect
+        self.isPointerOverNotch = isPointerOverNotch
     }
 
     func update(_ config: FringeGestureConfig) {
         self.config = config
-        FringeLog.info("Listener config updated: modifierGuard=\(config.modifierGuard.rawValue) (\(config.modifierGuard.label)), forceClick=\(config.requireForceClick)")
+        FringeLog.info("Listener config updated: modifierGuard=\(config.modifierGuard.rawValue) (\(config.modifierGuard.label)), forceClick=\(config.requireForceClick), notchHover=\(config.requireNotchHover)")
     }
 
     func setVisualizerOpen(_ isOpen: Bool) {
         self.isVisualizerOpen = isOpen
+    }
+
+    func setNotchHoverProvider(_ provider: @escaping () -> Bool) {
+        isPointerOverNotch = provider
     }
 
     func start() {
@@ -722,7 +948,7 @@ final class FringeEdgeTap: FringeListening {
         self.receiver = receiver
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        FringeLog.info("Trackpad gesture listener started (modifierGuard: \(config.modifierGuard.label), forceClick: \(config.requireForceClick))")
+        FringeLog.info("Trackpad gesture listener started (modifierGuard: \(config.modifierGuard.label), forceClick: \(config.requireForceClick), notchHover: \(config.requireNotchHover))")
     }
 
     func stop() {
@@ -752,6 +978,9 @@ final class FringeEdgeTap: FringeListening {
             // Events went by unseen, perhaps the lift: end the slide, and let
             // no finger still down start another until every finger lifts.
             cancelStallCheck()
+            if isVisualizerOpen {
+                onEffect(.touchesUpdated([]))
+            }
             for effect in tracker.abandonUntilLift() {
                 onEffect(effect)
             }
@@ -761,28 +990,36 @@ final class FringeEdgeTap: FringeListening {
               type.rawValue == NSEvent.EventType.gesture.rawValue,
               let nsEvent = NSEvent(cgEvent: event) else { return }
 
-        let touches = nsEvent.allTouches()
-            .filter { $0.type == .indirect }
-            .map {
-                FringeTouch(
-                    key: $0.identity.hash,
-                    phase: $0.phase,
-                    isResting: $0.isResting,
-                    position: $0.normalizedPosition,
-                    deviceSize: $0.deviceSize
-                )
+        let rawAllTouches = nsEvent.allTouches()
+        var touches: [FringeTouch] = []
+        touches.reserveCapacity(rawAllTouches.count)
+        var activeTouches: [FringeTouchPoint] = []
+        if isVisualizerOpen {
+            activeTouches.reserveCapacity(rawAllTouches.count)
+        }
+        for nsTouch in rawAllTouches where nsTouch.type == .indirect {
+            let touch = FringeTouch(
+                key: nsTouch.identity.hash,
+                phase: nsTouch.phase,
+                isResting: nsTouch.isResting,
+                position: nsTouch.normalizedPosition,
+                deviceSize: nsTouch.deviceSize
+            )
+            touches.append(touch)
+            if isVisualizerOpen && touch.phase != .ended && touch.phase != .cancelled {
+                activeTouches.append(FringeTouchPoint(id: touch.key, position: touch.position, isResting: touch.isResting))
             }
+        }
         guard !touches.isEmpty else { return }
 
         if isVisualizerOpen {
-            let activeTouches = touches
-                .filter { $0.phase != .ended && $0.phase != .cancelled }
-                .map { FringeTouchPoint(id: $0.key, position: $0.position, isResting: $0.isResting) }
             onEffect(.touchesUpdated(activeTouches))
         }
 
-        let flags = NSEvent.ModifierFlags(rawValue: UInt(CGEventSource.flagsState(.combinedSessionState).rawValue))
-        for effect in tracker.handle(touches, flags: flags, config: config) {
+        let flags: NSEvent.ModifierFlags = config.modifierGuard == .none
+            ? []
+            : NSEvent.ModifierFlags(rawValue: UInt(CGEventSource.flagsState(.combinedSessionState).rawValue))
+        for effect in tracker.handle(touches, flags: flags, config: config, isPointerOverNotch: isPointerOverNotch) {
             // An effect can switch the gestures off, which stops this listener.
             guard self.tap != nil else { return }
             switch effect {
@@ -928,7 +1165,8 @@ struct FringeGestureTracker {
         _ rawTouches: [FringeTouch],
         flags: NSEvent.ModifierFlags,
         config: FringeGestureConfig,
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        isPointerOverNotch: () -> Bool = { true }
     ) -> [FringeGestureEffect] {
         var effects: [FringeGestureEffect] = []
 
@@ -1020,8 +1258,10 @@ struct FringeGestureTracker {
             }
             // One resting finger can still tap: the firmware often flags corner contacts as resting.
             if surfaceTouches.count == 1, let touch = surfaceTouches.first, config.modifierGuard.matches(flags: flags) {
-                trackTap(touch, now: now)
-                seenTouches.insert(touch.key)
+                if allowTouchStart(touch, config: config, includeSlides: false, isPointerOverNotch: isPointerOverNotch) {
+                    trackTap(touch, now: now)
+                    seenTouches.insert(touch.key)
+                }
             } else {
                 activeTapCandidate = nil
                 if !config.modifierGuard.matches(flags: flags) {
@@ -1066,6 +1306,7 @@ struct FringeGestureTracker {
         let margin = config.margin
 
         if let touch = surfaceTouches.first {
+            _ = allowTouchStart(touch, config: config, includeSlides: true, isPointerOverNotch: isPointerOverNotch)
             trackTap(touch, now: now)
         }
 
@@ -1165,6 +1406,66 @@ struct FringeGestureTracker {
             return effects
         }
         return effects
+    }
+
+    /// Evaluates the notch-hover guard once when a new touch could start an edge
+    /// drag or a corner tap. Returns false if the touch must be skipped until lift.
+    private mutating func allowTouchStart(
+        _ touch: FringeTouch,
+        config: FringeGestureConfig,
+        includeSlides: Bool,
+        isPointerOverNotch: () -> Bool
+    ) -> Bool {
+        guard config.requireNotchHover,
+              !seenTouches.contains(touch.key) else {
+            return true
+        }
+
+        let mayStartTap = activeTapCandidate == nil
+            && (Self.corner(at: touch.position).map { config.action(for: $0) != .none } ?? false)
+        let mayStartSlide = includeSlides
+            && !isEngaged
+            && Self.isInAnyEnabledStartZone(at: touch.position, config: config)
+
+        guard mayStartTap || mayStartSlide else {
+            return true
+        }
+
+        guard isPointerOverNotch() else {
+            seenTouches.insert(touch.key)
+            disqualifiedTouches.insert(touch.key)
+            lastCornerTap = nil
+            FringeLog.debug("Touch ignored: requireNotchHover enabled and pointer not over notch")
+            return false
+        }
+        return true
+    }
+
+    private static func isInAnyEnabledStartZone(at pos: CGPoint, config: FringeGestureConfig) -> Bool {
+        let startMargin = max(config.margin, 0.055)
+        let startZone = config.startZoneFraction
+
+        if config.leftAction != .none,
+           pos.x <= startMargin,
+           (pos.y <= startZone) || (pos.y >= 1.0 - startZone) {
+            return true
+        }
+        if config.rightAction != .none,
+           pos.x >= 1.0 - startMargin,
+           (pos.y <= startZone) || (pos.y >= 1.0 - startZone) {
+            return true
+        }
+        if config.topAction != .none,
+           pos.y >= 1.0 - startMargin,
+           (pos.x <= startZone) || (pos.x >= max(0.50, 1.0 - startZone - 0.15) && pos.x <= 0.85) {
+            return true
+        }
+        if config.bottomAction != .none,
+           pos.y <= startMargin,
+           (pos.x <= startZone) || (pos.x >= 1.0 - startZone) {
+            return true
+        }
+        return false
     }
 
     private mutating func trackTap(_ touch: FringeTouch, now: TimeInterval) {
@@ -1390,7 +1691,7 @@ enum FringeMediaKeys {
     private static let illuminationDown: Int32 = 22
 
     static func step(_ action: FringeAction, increase: Bool) {
-        FringeLog.info("Posting media key step for \(action.label) (\(increase ? "+" : "-"))")
+        FringeLog.debug("Posting media key step for \(action.label) (\(increase ? "+" : "-"))")
         switch action {
         case .volume:
             post(increase ? soundUp : soundDown)
