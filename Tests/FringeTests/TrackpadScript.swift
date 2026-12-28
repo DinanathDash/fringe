@@ -6,6 +6,7 @@ struct TrackpadScript {
     var tracker = FringeGestureTracker()
     var config: FringeGestureConfig
     var flags: NSEvent.ModifierFlags = []
+    var isPointerOverNotch: Bool = true
     var now: TimeInterval = 1_000
     private(set) var effects: [FringeGestureEffect] = []
     private var nextKey = 1
@@ -16,7 +17,8 @@ struct TrackpadScript {
 
     mutating func event(_ touches: [FringeTouch], after seconds: TimeInterval = 0.01) {
         now += seconds
-        effects += tracker.handle(touches, flags: flags, config: config, now: now)
+        let overNotch = isPointerOverNotch
+        effects += tracker.handle(touches, flags: flags, config: config, now: now, isPointerOverNotch: { overNotch })
     }
 
     mutating func newKey() -> Int {

@@ -1,3 +1,4 @@
+import CoreGraphics
 import DroppyKit
 import DroppyKitHarness
 import Testing
@@ -10,17 +11,21 @@ struct EngineTests {
     final class FakeListener: FringeListening {
         let world: World
         private(set) var isRunning = false
+        private(set) var visualizerOpen = false
+        private(set) var notchHoverProvider: (() -> Bool)?
         init(world: World) { self.world = world }
         func start() { isRunning = world.listenerCanStart; world.starts += 1 }
         func stop() { isRunning = false }
         func update(_ config: FringeGestureConfig) {}
-        func setVisualizerOpen(_ isOpen: Bool) {}
+        func setVisualizerOpen(_ isOpen: Bool) { visualizerOpen = isOpen }
+        func setNotchHoverProvider(_ provider: @escaping () -> Bool) { notchHoverProvider = provider }
     }
 
     final class World {
         var trusted = false
         var listenerCanStart = true
         var starts = 0
+        weak var lastListener: FakeListener?
     }
 
     let world = World()
@@ -30,7 +35,11 @@ struct EngineTests {
         let world = world
         return FringeEngine(
             isAccessibilityTrusted: { world.trusted },
-            makeListener: { _, _ in FakeListener(world: world) }
+            makeListener: { _, _ in
+                let listener = FakeListener(world: world)
+                world.lastListener = listener
+                return listener
+            }
         )
     }
 
@@ -109,6 +118,45 @@ struct EngineTests {
         #expect(second.settings.startZoneFraction == 0.45)
         second.stop()
     }
+
+    @Test("Visualizer open state propagates to listener and clears touch stream on close")
+    func visualizerOpenPropagatesAndClearsTouches() {
+        world.trusted = true
+        let engine = makeEngine()
+        engine.start(with: host)
+
+        engine.touchStream.update(touches: [FringeTouchPoint(id: 1, position: CGPoint(x: 0.1, y: 0.2), isResting: false)])
+        engine.setVisualizerOpen(true)
+        #expect(engine.isVisualizerOpen)
+        #expect(world.lastListener?.visualizerOpen == true)
+        #expect(engine.touchStream.touches.count == 1)
+
+        engine.setVisualizerOpen(false)
+        #expect(engine.isVisualizerOpen == false)
+        #expect(world.lastListener?.visualizerOpen == false)
+        #expect(engine.touchStream.touches.isEmpty)
+        engine.stop()
+    }
+
+    @Test("Notch hit rect respects cutout top inset, compact fallback height, and inclusive bounds")
+    func notchHitRectGeometry() {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let cameraIsland = HarnessEnvironmentService.cameraIslandDisplay
+        let rect = FringeEngine.notchHitRect(for: cameraIsland, in: screen)
+        #expect(rect != nil)
+        if let rect {
+            #expect(rect.width == cameraIsland.closedWidth)
+            #expect(rect.height == cameraIsland.closedHeight)
+            #expect(rect.maxY == screen.maxY - cameraIsland.cutoutTopInset)
+            #expect(FringeEngine.isPoint(CGPoint(x: rect.minX, y: rect.minY), inInclusiveRect: rect))
+            #expect(FringeEngine.isPoint(CGPoint(x: rect.maxX, y: rect.maxY), inInclusiveRect: rect))
+            #expect(!FringeEngine.isPoint(CGPoint(x: rect.maxX + 1, y: rect.midY), inInclusiveRect: rect))
+        }
+
+        let island = HarnessEnvironmentService.islandDisplay
+        let islandRect = FringeEngine.notchHitRect(for: island, in: screen)
+        #expect(islandRect?.height == island.compactRowHeight)
+    }
 }
 
 /// Built by hand because DropletHarness has no public initializer.
@@ -117,9 +165,17 @@ func makeHarnessHost() -> DropletHost {
     let recorder = HarnessRecorder()
     let id = FringeDroplet.id
     return DropletHost(
-        grantedCapabilities: [.accessibility, .globalShortcuts],
+        grantedCapabilities: [
+            .accessibility,
+            .commandCenter,
+            .expandedSurface,
+            .globalShortcuts,
+            .hud,
+            .screenCapture,
+            .thunderstorm
+        ],
         preferences: HarnessPreferencesService(dropletID: id, recorder: recorder),
-        environment: HarnessEnvironmentService(appVersion: "16.0.1", dropletID: id),
+        environment: HarnessEnvironmentService(appVersion: "17.0.0", dropletID: id),
         log: HarnessLogService(recorder: recorder),
         installState: HarnessInstallStateService(),
         hud: HarnessHUDService(recorder: recorder),

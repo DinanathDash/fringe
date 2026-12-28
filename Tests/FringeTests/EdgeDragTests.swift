@@ -163,4 +163,31 @@ struct EdgeDragTests {
 
         #expect(pad.steps == [.stepped(.media, increase: true)])
     }
+
+    @Test("With notch-hover guard enabled, a drag only starts while the pointer is over the notch")
+    func notchHoverGuardGatesEdgeDragStart() {
+        var settings = FringeSettings()
+        settings.requireNotchHover = true
+
+        var outside = TrackpadScript(settings)
+        outside.isPointerOverNotch = false
+        let k = outside.newKey()
+        outside.event([touch(k, .began, pt(0.02, 0.10))])
+        outside.isPointerOverNotch = true
+        outside.event([touch(k, .moved, pt(0.02, 0.30))])
+        #expect(outside.effects.isEmpty)
+
+        var hovering = TrackpadScript(settings)
+        hovering.isPointerOverNotch = true
+        let k2 = hovering.newKey()
+        hovering.event([touch(k2, .began, pt(0.02, 0.10))])
+        hovering.isPointerOverNotch = false
+        hovering.event([touch(k2, .moved, pt(0.02, 0.15))])
+        hovering.event([touch(k2, .ended, pt(0.02, 0.15))])
+        #expect(hovering.effects == [
+            .engaged(.left, .volume),
+            .stepped(.volume, increase: true),
+            .disengaged(liftedAll: true),
+        ])
+    }
 }

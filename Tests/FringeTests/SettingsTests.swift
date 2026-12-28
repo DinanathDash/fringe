@@ -28,6 +28,8 @@ struct SettingsTests {
         #expect(s.topLeftCornerAction == .none)
         #expect(s.topRightCornerAction == .none)
         #expect(s.bottomLeftCornerAction == .none)
+        #expect(s.requireForceClick == false)
+        #expect(s.requireNotchHover == false)
     }
 
     @Test("Empty saved settings give the defaults")
@@ -81,6 +83,8 @@ struct SettingsTests {
         s.setAction(.playPause, for: .bottomRight)
         s.startZoneFraction = 0.45
         s.modifierGuard = .fn
+        s.requireForceClick = true
+        s.requireNotchHover = true
         let data = try JSONEncoder().encode(s)
 
         #expect(try JSONDecoder().decode(FringeSettings.self, from: data) == s)

@@ -35,4 +35,21 @@ struct DiagnosticsTests {
         let size = (attributes[.size] as? UInt64) ?? 0
         #expect(size > 0)
     }
+
+    @Test("Atomic archive copy writes and safely replaces an existing archive")
+    func copyArchiveAtomicallyReplacesExisting() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("FringeAtomicCopyTest-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let source = tempDir.appendingPathComponent("source.zip")
+        let dest = tempDir.appendingPathComponent("dest.zip")
+        try Data("new-archive-bytes".utf8).write(to: source)
+        try Data("stale-archive".utf8).write(to: dest)
+
+        try FringeLogExporter.copyArchiveAtomically(from: source, to: dest)
+        let copied = try Data(contentsOf: dest)
+        #expect(String(decoding: copied, as: UTF8.self) == "new-archive-bytes")
+    }
 }

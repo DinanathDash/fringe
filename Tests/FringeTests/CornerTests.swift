@@ -165,6 +165,23 @@ struct CornerTests {
 
         #expect(pad.effects.filter(isCornerTrigger).isEmpty)
     }
+
+    @Test("With notch-hover guard enabled, corner double-taps require hovering the notch")
+    func notchHoverGuardGatesCornerDoubleTap() {
+        var settings = FringeSettings()
+        settings.requireNotchHover = true
+        settings.setAction(.mute, for: .topRight)
+
+        var pad = TrackpadScript(settings)
+        pad.isPointerOverNotch = false
+        pad.tap(at: pt(0.95, 0.95))
+        pad.isPointerOverNotch = true
+        pad.tap(at: pt(0.95, 0.95), after: 0.15)
+        #expect(pad.effects.filter(isCornerTrigger).isEmpty)
+
+        pad.tap(at: pt(0.95, 0.95), after: 0.15)
+        #expect(pad.effects.filter(isCornerTrigger) == [.cornerTriggered(.topRight, .mute)])
+    }
 }
 
 private func isCornerTrigger(_ e: FringeGestureEffect) -> Bool {
