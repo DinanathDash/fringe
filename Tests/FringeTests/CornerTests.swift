@@ -174,8 +174,10 @@ struct CornerTests {
 
         var pad = TrackpadScript(settings)
         pad.isPointerOverNotch = false
-        pad.tap(at: pt(0.95, 0.95))
+        let firstTapKey = pad.newKey()
+        pad.event([touch(firstTapKey, .began, pt(0.95, 0.95))])
         pad.isPointerOverNotch = true
+        pad.event([touch(firstTapKey, .ended, pt(0.95, 0.95))], after: 0.08)
         pad.tap(at: pt(0.95, 0.95), after: 0.15)
         #expect(pad.effects.filter(isCornerTrigger).isEmpty)
 

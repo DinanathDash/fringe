@@ -190,4 +190,18 @@ struct EdgeDragTests {
             .disengaged(liftedAll: true),
         ])
     }
+
+    @Test("A touch landing on a disabled edge stays disqualified until lift even if enabled mid-touch")
+    func disabledEdgeDisqualifiesTouchAtStart() {
+        var settings = FringeSettings()
+        settings.setAction(.none, for: .left)
+        var pad = TrackpadScript(settings)
+        let k = pad.newKey()
+        pad.event([touch(k, .began, pt(0.02, 0.10))])
+        settings.setAction(.volume, for: .left)
+        pad.config = FringeGestureConfig(settings: settings)
+        pad.event([touch(k, .moved, pt(0.02, 0.30))])
+
+        #expect(pad.effects.isEmpty)
+    }
 }

@@ -1,6 +1,7 @@
 import CoreGraphics
 import DroppyKit
 import DroppyKitHarness
+import Foundation
 import Testing
 @testable import Fringe
 
@@ -156,6 +157,36 @@ struct EngineTests {
         let island = HarnessEnvironmentService.islandDisplay
         let islandRect = FringeEngine.notchHitRect(for: island, in: screen)
         #expect(islandRect?.height == island.compactRowHeight)
+    }
+
+    @Test("Engine log export stays idle without host and resets on cancel")
+    func logExportLifecycle() {
+        let engine = makeEngine()
+        #expect(engine.isExportingLogs == false)
+
+        engine.exportLogs()
+        #expect(engine.isExportingLogs == false)
+
+        engine.start(with: host)
+        engine.cancelLogExport()
+        #expect(engine.isExportingLogs == false)
+        engine.stop()
+    }
+
+    @Test("FringeHUD loads CGImage thumbnail off main thread for valid images and returns nil when missing")
+    func loadThumbnailCGImage() throws {
+        let missing = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("missing-\(UUID().uuidString).png")
+        #expect(FringeHUD.loadThumbnailCGImage(from: missing) == nil)
+
+        let pngURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("thumb-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: pngURL) }
+        // 1x1 transparent PNG
+        let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        try Data(base64Encoded: pngBase64)!.write(to: pngURL)
+
+        let cgImage = FringeHUD.loadThumbnailCGImage(from: pngURL)
+        #expect(cgImage != nil)
+        #expect(cgImage?.width == 1)
     }
 }
 
