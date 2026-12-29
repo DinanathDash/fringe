@@ -9,8 +9,6 @@ import SwiftUI
 
 public struct FringeSettingsPane: View {
     @ObservedObject var engine: FringeEngine
-    @State private var isExporting = false
-    @State private var exportTask: Task<Void, Never>?
 
     public init(engine: FringeEngine) {
         self.engine = engine
@@ -28,8 +26,7 @@ public struct FringeSettingsPane: View {
             engine.refreshAccessibilityStatus()
         }
         .onDisappear {
-            exportTask?.cancel()
-            exportTask = nil
+            engine.cancelPendingLogExportUI()
         }
     }
 
@@ -262,10 +259,10 @@ public struct FringeSettingsPane: View {
                     infoTip: String(dropletLocalized: "Attach these when you report a problem.")
                 ) {
                     HStack(spacing: DroppySpacing.sm) {
-                        Button(isExporting ? String(dropletLocalized: "Exporting…") : String(dropletLocalized: "Export…")) {
-                            exportLogs()
+                        Button(engine.isExportingLogs ? String(dropletLocalized: "Exporting…") : String(dropletLocalized: "Export…")) {
+                            engine.exportLogs()
                         }
-                        .disabled(isExporting)
+                        .disabled(engine.isExportingLogs)
 
                         Button(String(dropletLocalized: "Show in Finder")) {
                             FringeLogExporter.showLogsInFinder()
@@ -304,69 +301,6 @@ public struct FringeSettingsPane: View {
             var defaults = FringeSettings()
             defaults.isEnabled = wasEnabled
             engine.settings = defaults
-        }
-    }
-
-    private func exportLogs() {
-        guard !isExporting else { return }
-        isExporting = true
-        exportTask?.cancel()
-        exportTask = Task { @MainActor in
-            do {
-                let archiveURL = try await FringeLogExporter.exportLogs()
-                guard !Task.isCancelled, engine.host != nil else {
-                    let exportDirectory = archiveURL.deletingLastPathComponent()
-                    Task.detached(priority: .utility) {
-                        if exportDirectory.lastPathComponent.hasPrefix("Fringe-Logs-Export-") {
-                            try? FileManager.default.removeItem(at: exportDirectory)
-                        } else {
-                            try? FileManager.default.removeItem(at: archiveURL)
-                        }
-                    }
-                    isExporting = false
-                    exportTask = nil
-                    return
-                }
-
-                let panel = NSSavePanel()
-                panel.title = String(dropletLocalized: "Export logs")
-                panel.nameFieldStringValue = archiveURL.lastPathComponent
-                panel.allowedContentTypes = [.zip]
-                panel.canCreateDirectories = true
-
-                NSApp.activate(ignoringOtherApps: true)
-
-                panel.begin { response in
-                    let destinationURL = response == .OK ? panel.url : nil
-                    let exportDirectory = archiveURL.deletingLastPathComponent()
-                    Task.detached(priority: .utility) {
-                        defer {
-                            if exportDirectory.lastPathComponent.hasPrefix("Fringe-Logs-Export-") {
-                                try? FileManager.default.removeItem(at: exportDirectory)
-                            } else {
-                                try? FileManager.default.removeItem(at: archiveURL)
-                            }
-                        }
-                        if let destinationURL {
-                            do {
-                                try FringeLogExporter.copyArchiveAtomically(from: archiveURL, to: destinationURL)
-                            } catch {
-                                FringeLog.error("Export logs failed: \(error.localizedDescription)")
-                            }
-                        }
-                        await MainActor.run {
-                            self.isExporting = false
-                            self.exportTask = nil
-                        }
-                    }
-                }
-            } catch {
-                isExporting = false
-                exportTask = nil
-                if !(error is CancellationError) {
-                    FringeLog.error("Export logs failed: \(error.localizedDescription)")
-                }
-            }
         }
     }
 }

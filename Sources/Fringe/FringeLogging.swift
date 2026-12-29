@@ -269,6 +269,7 @@ public enum FringeLogExporter {
     /// Stages in the destination's replacement directory before swapping so a
     /// failed copy never deletes an existing archive at `destinationURL`.
     nonisolated public static func copyArchiveAtomically(from sourceURL: URL, to destinationURL: URL) throws {
+        try Task.checkCancellation()
         let fileManager = FileManager.default
         let stagingDir = try fileManager.url(
             for: .itemReplacementDirectory,
@@ -280,6 +281,7 @@ public enum FringeLogExporter {
 
         let stagedURL = stagingDir.appendingPathComponent(destinationURL.lastPathComponent)
         try fileManager.copyItem(at: sourceURL, to: stagedURL)
+        try Task.checkCancellation()
 
         if fileManager.fileExists(atPath: destinationURL.path) {
             _ = try fileManager.replaceItemAt(destinationURL, withItemAt: stagedURL)
@@ -287,8 +289,25 @@ public enum FringeLogExporter {
             do {
                 try fileManager.moveItem(at: stagedURL, to: destinationURL)
             } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError {
+                try Task.checkCancellation()
                 _ = try fileManager.replaceItemAt(destinationURL, withItemAt: stagedURL)
             }
+        }
+    }
+
+    nonisolated static func removeExportArtifact(at archiveURL: URL) {
+        let fileManager = FileManager.default
+        let exportDirectory = archiveURL.deletingLastPathComponent()
+        if exportDirectory.lastPathComponent.hasPrefix("Fringe-Logs-Export-") {
+            try? fileManager.removeItem(at: exportDirectory)
+        } else {
+            try? fileManager.removeItem(at: archiveURL)
+        }
+    }
+
+    nonisolated static func removeExportArtifactOffMain(at archiveURL: URL) {
+        Task.detached(priority: .utility) {
+            removeExportArtifact(at: archiveURL)
         }
     }
 
@@ -297,43 +316,37 @@ public enum FringeLogExporter {
         date: Date = Date()
     ) async throws -> URL {
         let dateString = dateFormatter.string(from: date)
+        let isDefaultDirectory = directory == FringeRotatingFileLogSink.defaultLogDirectory
         let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
         let exportID = UUID().uuidString
         let stagingDirectory = tempRoot.appendingPathComponent("Fringe-Logs-Staging-\(exportID)", isDirectory: true)
         let exportDirectory = tempRoot.appendingPathComponent("Fringe-Logs-Export-\(exportID)", isDirectory: true)
         let archiveURL = exportDirectory.appendingPathComponent("Fringe-Logs-\(dateString).zip")
 
-        let copiedCount: Int
-        if directory == FringeRotatingFileLogSink.defaultLogDirectory {
-            copiedCount = try await FringeRotatingFileLogSink.shared.snapshotLogs(into: stagingDirectory)
-        } else {
-            let copyTask = Task.detached(priority: .utility) {
-                try copyLogFiles(from: directory, to: stagingDirectory, initializeIfMissing: true)
-            }
-            copiedCount = try await withTaskCancellationHandler {
-                try await copyTask.value
-            } onCancel: {
-                copyTask.cancel()
-            }
-        }
+        let coordinator = NSFileCoordinator()
+        let exportTask = Task.detached(priority: .utility) {
+            do {
+                let copiedCount: Int
+                if isDefaultDirectory {
+                    copiedCount = try await FringeRotatingFileLogSink.shared.snapshotLogs(into: stagingDirectory)
+                } else {
+                    copiedCount = try copyLogFiles(from: directory, to: stagingDirectory, initializeIfMissing: true)
+                }
 
-        do {
-            try Task.checkCancellation()
-
-            guard copiedCount > 0 else {
-                throw NSError(domain: "FringeLogExporter", code: 1, userInfo: [NSLocalizedDescriptionKey: "No log files found to export."])
-            }
-
-            try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
-
-            // Foundation zips the frozen staging folder off the main thread so
-            // compression never blocks Droppy or races with active log rotation.
-            let coordinator = NSFileCoordinator()
-            let archiveTask = Task.detached(priority: .utility) {
-                defer { try? FileManager.default.removeItem(at: stagingDirectory) }
                 try Task.checkCancellation()
+
+                guard copiedCount > 0 else {
+                    throw NSError(domain: "FringeLogExporter", code: 1, userInfo: [NSLocalizedDescriptionKey: "No log files found to export."])
+                }
+
+                let fileManager = FileManager.default
+                try fileManager.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+
+                defer { try? fileManager.removeItem(at: stagingDirectory) }
                 var coordinationError: NSError?
                 var copyError: Error?
+                // Foundation zips the frozen staging folder off the main thread so
+                // compression never blocks Droppy or races with active log rotation.
                 coordinator.coordinate(readingItemAt: stagingDirectory, options: .forUploading, error: &coordinationError) { zipURL in
                     do {
                         try Task.checkCancellation()
@@ -343,24 +356,26 @@ public enum FringeLogExporter {
                     }
                 }
                 if let error = coordinationError ?? copyError { throw error }
-            }
-            try await withTaskCancellationHandler {
-                try await archiveTask.value
-            } onCancel: {
-                archiveTask.cancel()
-                coordinator.cancel()
-            }
 
-            try Task.checkCancellation()
+                try Task.checkCancellation()
 
-            guard FileManager.default.fileExists(atPath: archiveURL.path) else {
-                throw NSError(domain: "FringeLogExporter", code: 2, userInfo: [NSLocalizedDescriptionKey: "The log archive was not created."])
+                guard fileManager.fileExists(atPath: archiveURL.path) else {
+                    throw NSError(domain: "FringeLogExporter", code: 2, userInfo: [NSLocalizedDescriptionKey: "The log archive was not created."])
+                }
+                return archiveURL
+            } catch {
+                let fileManager = FileManager.default
+                try? fileManager.removeItem(at: stagingDirectory)
+                try? fileManager.removeItem(at: exportDirectory)
+                throw error
             }
-            return archiveURL
-        } catch {
-            try? FileManager.default.removeItem(at: stagingDirectory)
-            try? FileManager.default.removeItem(at: exportDirectory)
-            throw error
+        }
+
+        return try await withTaskCancellationHandler {
+            try await exportTask.value
+        } onCancel: {
+            exportTask.cancel()
+            coordinator.cancel()
         }
     }
 

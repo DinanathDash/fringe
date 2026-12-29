@@ -10,6 +10,7 @@ import CoreGraphics
 @_weakLinked import DroppyKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// An observable stream of active touch points, isolated from FringeEngine so high-frequency
 /// trackpad events do not trigger redraws in other views (e.g. settings pane or shelf widget).
@@ -50,6 +51,7 @@ public final class FringeEngine: ObservableObject {
     public private(set) var isVisualizerOpen = false
     @Published public private(set) var isAccessibilityGranted: Bool
     @Published public private(set) var isListening: Bool = false
+    @Published public private(set) var isExportingLogs: Bool = false
 
     public private(set) var host: DropletHost?
     private var tap: (any FringeListening)?
@@ -61,6 +63,10 @@ public final class FringeEngine: ObservableObject {
     private var screenshotLaunchTask: Task<Void, Never>?
     private var screenshotThumbnailTask: Task<Void, Never>?
     private var screenshotGeneration: UInt64 = 0
+    private var logExportGeneration: UInt64 = 0
+    private var logExportTask: Task<Void, Never>?
+    private var logExportCopyTask: Task<Void, Never>?
+    private weak var logExportSavePanel: NSSavePanel?
     private var lastStepHapticTime: TimeInterval = 0
     /// True while Fringe has the pointer detached for the current slide.
     private var isHoldingPointer = false
@@ -150,9 +156,112 @@ public final class FringeEngine: ObservableObject {
         stopRetryTimer()
         stopListening()
         stopScreenshotProcess()
+        cancelLogExport()
         // Defensive: whatever the flag says, never leave the pointer held.
         releasePointer(restore: false, force: true)
         host = nil
+    }
+
+    // MARK: - Log Export
+
+    public func exportLogs() {
+        guard !isExportingLogs, host != nil else { return }
+        isExportingLogs = true
+        logExportGeneration &+= 1
+        let generation = logExportGeneration
+
+        logExportTask = Task { @MainActor [weak self] in
+            do {
+                let archiveURL = try await FringeLogExporter.exportLogs()
+                guard let self,
+                      !Task.isCancelled,
+                      self.logExportGeneration == generation,
+                      self.host != nil else {
+                    FringeLogExporter.removeExportArtifactOffMain(at: archiveURL)
+                    if let self, self.logExportGeneration == generation {
+                        self.isExportingLogs = false
+                        self.logExportTask = nil
+                    }
+                    return
+                }
+
+                let panel = NSSavePanel()
+                panel.title = String(dropletLocalized: "Export logs")
+                panel.nameFieldStringValue = archiveURL.lastPathComponent
+                panel.allowedContentTypes = [.zip]
+                panel.canCreateDirectories = true
+                self.logExportSavePanel = panel
+
+                NSApp.activate(ignoringOtherApps: true)
+
+                panel.begin { [weak self] response in
+                    MainActor.assumeIsolated {
+                        guard let self else {
+                            FringeLogExporter.removeExportArtifactOffMain(at: archiveURL)
+                            return
+                        }
+                        if self.logExportSavePanel === panel {
+                            self.logExportSavePanel = nil
+                        }
+                        guard self.logExportGeneration == generation, self.host != nil else {
+                            FringeLogExporter.removeExportArtifactOffMain(at: archiveURL)
+                            return
+                        }
+
+                        let destinationURL = response == .OK ? panel.url : nil
+                        guard let destinationURL else {
+                            FringeLogExporter.removeExportArtifactOffMain(at: archiveURL)
+                            self.isExportingLogs = false
+                            self.logExportTask = nil
+                            return
+                        }
+
+                        self.logExportCopyTask = Task.detached(priority: .utility) { [weak self] in
+                            defer { FringeLogExporter.removeExportArtifact(at: archiveURL) }
+                            do {
+                                try Task.checkCancellation()
+                                try FringeLogExporter.copyArchiveAtomically(from: archiveURL, to: destinationURL)
+                            } catch is CancellationError {
+                                // Cancelled when Fringe stopped.
+                            } catch {
+                                FringeLog.error("Export logs failed: \(error.localizedDescription)")
+                            }
+                            await MainActor.run { [weak self] in
+                                guard let self, self.logExportGeneration == generation else { return }
+                                self.isExportingLogs = false
+                                self.logExportTask = nil
+                                self.logExportCopyTask = nil
+                            }
+                        }
+                    }
+                }
+            } catch {
+                guard let self, self.logExportGeneration == generation else { return }
+                self.isExportingLogs = false
+                self.logExportTask = nil
+                if !(error is CancellationError) {
+                    FringeLog.error("Export logs failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    public func cancelLogExport() {
+        logExportGeneration &+= 1
+        logExportTask?.cancel()
+        logExportTask = nil
+        logExportCopyTask?.cancel()
+        logExportCopyTask = nil
+        if let panel = logExportSavePanel {
+            logExportSavePanel = nil
+            panel.cancel(nil)
+        }
+        isExportingLogs = false
+    }
+
+    func cancelPendingLogExportUI() {
+        guard logExportCopyTask == nil else { return }
+        cancelLogExport()
     }
 
     // MARK: - Persistence
@@ -714,13 +823,13 @@ public final class FringeEngine: ObservableObject {
             guard settings.hudFeedbackEnabled, host != nil else { return }
             screenshotThumbnailTask?.cancel()
             screenshotThumbnailTask = Task.detached(priority: .userInitiated) { [weak self] in
-                let thumbnail = FringeHUD.loadThumbnail(from: destinationURL)
+                let cgImage = FringeHUD.loadThumbnailCGImage(from: destinationURL)
                 guard !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in
                     guard let self, !Task.isCancelled else { return }
                     self.screenshotThumbnailTask = nil
                     guard self.settings.hudFeedbackEnabled, let host = self.host else { return }
-                    FringeHUD.presentScreenshot(url: destinationURL, thumbnail: thumbnail, host: host)
+                    FringeHUD.presentScreenshot(url: destinationURL, thumbnailCGImage: cgImage, host: host)
                 }
             }
         } else {
@@ -1306,8 +1415,9 @@ struct FringeGestureTracker {
         let margin = config.margin
 
         if let touch = surfaceTouches.first {
-            _ = allowTouchStart(touch, config: config, includeSlides: true, isPointerOverNotch: isPointerOverNotch)
-            trackTap(touch, now: now)
+            if allowTouchStart(touch, config: config, includeSlides: true, isPointerOverNotch: isPointerOverNotch) {
+                trackTap(touch, now: now)
+            }
         }
 
         // Not dragging yet: this touch may start a drag. One picked in a
@@ -1513,19 +1623,12 @@ struct FringeGestureTracker {
     /// edges share, the touch waits until its first movement says which edge
     /// it means.
     private mutating func beginIfAtStartZone(_ touch: FringeTouch, config: FringeGestureConfig, effects: inout [FringeGestureEffect]) {
-        let margin = config.margin
-        let startMargin = max(margin, 0.055)
-        let startZone = config.startZoneFraction
         let pos = touch.position
         let touchKey = touch.key
 
         if !seenTouches.contains(touchKey) {
             seenTouches.insert(touchKey)
-            let isAtLeftEdgeOrigin = (pos.x <= startMargin) && ((pos.y <= startZone) || (pos.y >= 1.0 - startZone))
-            let isAtRightEdgeOrigin = (pos.x >= 1.0 - startMargin) && ((pos.y <= startZone) || (pos.y >= 1.0 - startZone))
-            let isAtTopEdgeOrigin = (pos.y >= 1.0 - startMargin) && ((pos.x <= startZone) || (pos.x >= max(0.50, 1.0 - startZone - 0.15) && pos.x <= 0.85))
-            let isAtBottomEdgeOrigin = (pos.y <= startMargin) && ((pos.x <= startZone) || (pos.x >= 1.0 - startZone))
-            if !isAtLeftEdgeOrigin && !isAtRightEdgeOrigin && !isAtTopEdgeOrigin && !isAtBottomEdgeOrigin {
+            if !Self.isInAnyEnabledStartZone(at: pos, config: config) {
                 disqualifiedTouches.insert(touchKey)
             }
         }

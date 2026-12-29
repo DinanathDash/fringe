@@ -62,6 +62,13 @@ enum FringeHUD {
         _ = host.hud.present(request)
     }
 
+    static func presentScreenshot(url: URL, thumbnailCGImage: CGImage?, host: DropletHost?) {
+        let thumbnail = thumbnailCGImage.map {
+            NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height))
+        }
+        presentScreenshot(url: url, thumbnail: thumbnail, host: host)
+    }
+
     // MARK: - Accessibility Revoked / Missing HUD Card
 
     /// Presents a native Droppy HUD card when Accessibility permission is missing or revoked,
@@ -155,7 +162,7 @@ enum FringeHUD {
 
     // MARK: - Thumbnail Loading
 
-    nonisolated static func loadThumbnail(from url: URL, maxPixelSize: Int = 240) -> NSImage? {
+    nonisolated static func loadThumbnailCGImage(from url: URL, maxPixelSize: Int = 240) -> CGImage? {
         let sourceOptions: [CFString: Any] = [
             kCGImageSourceShouldCache: false
         ]
@@ -169,10 +176,7 @@ enum FringeHUD {
             kCGImageSourceShouldCache: false,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
         ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return nil
-        }
-        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }
 
